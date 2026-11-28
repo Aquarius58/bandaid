@@ -36,7 +36,9 @@ __all__ = [
     "STATIC_MAP_MIN_FRAMES",
     "STATIC_SCATTER_FLOOR_ADU",
     "STATIC_SCATTER_SKY_FRACTION",
+    "StaticMapBuilder",
     "core_replaced_flags",
+    "core_replaced_static_flags",
     "replacement_map",
     "replacement_residual",
     "static_replacement_map",
@@ -113,6 +115,10 @@ STATIC_MAP_FRAMES = 20
 # on all four, and the maps matched the 20-frame maps to within a few pixels; at
 # 20 and above it was 0. Same sweep as for STATIC_MAP_FRAMES above.
 STATIC_MAP_MIN_FRAMES = 15
+
+# `StaticMapBuilder` counts a frame as a mismatch when its residual differs from
+# the first frame's by more than this multiple of the static ceiling.
+_STREAMING_TOLERANCE_MULTIPLE = 1.5
 
 # 1.4826 * MAD estimates the standard deviation of normally distributed values.
 _MAD_TO_SIGMA = 1.4826
@@ -521,9 +527,13 @@ def static_replacement_map(raw_frames, *, saturated_adu):
     skies = np.array([_phase_skies(f) for f in raw_frames])
     unsaturated = ~_saturated_mask(raw_frames, saturated_adu)
     static = _constant_residual_map(raw_frames, _AXIS_OFFSETS, skies) & unsaturated
-    n_axis = int(static.sum())
     diagonal = _constant_residual_map(raw_frames, _DIAGONAL_OFFSETS, skies)
-    n_diag = int((diagonal & unsaturated).sum())
+    return _diagonal_control(static, int((diagonal & unsaturated).sum()))
+
+
+def _diagonal_control(static, n_diag):
+    """Return ``static``, or an all-False map if ``n_diag`` fails the control."""
+    n_axis = int(static.sum())
     if n_diag > max(_CONTROL_MAX_PIXELS, _CONTROL_MAX_FRACTION * n_axis):
         logger.warning(
             "Static replacement map: the diagonal control matches %d pixels "
@@ -532,7 +542,7 @@ def static_replacement_map(raw_frames, *, saturated_adu):
             n_diag,
             n_axis,
         )
-        return np.zeros(shape, dtype=bool)
+        return np.zeros_like(static)
     logger.info(
         "Static replacement map: %d pixels (diagonal control %d)", n_axis, n_diag
     )
@@ -601,11 +611,12 @@ def core_replaced_flags(
     centroids = np.asarray(centroids, dtype=float).reshape(-1, 2)
     n = len(centroids)
     channels = [ch for ch, mask in bayer_masks.items() if mask is not None]
-    if not _is_integer_frame(raw):
+    # raw is None for `core_replaced_static_flags`: the static map alone.
+    if raw is not None and not _is_integer_frame(raw):
         logger.debug("Frame is not integer; no core-replacement flags.")
         return {ch: np.zeros(n, dtype=bool) for ch in channels}
 
-    ny, nx = raw.shape
+    ny, nx = static_map.shape if raw is None else raw.shape
     # Plane-fit failures leave NaN centroid rows; examine pixel (0, 0) for
     # them instead, which keeps the integer cast warning-free, and drop their
     # flags at the end.
@@ -616,21 +627,25 @@ def core_replaced_flags(
     cols = np.rint(cx).astype(int)[:, None] + offsets  # (N, W)
     rows_c = np.clip(rows, 0, ny - 1)
     cols_c = np.clip(cols, 0, nx - 1)
-    win = raw[rows_c[:, :, None], cols_c[:, None, :]].astype(np.int32)  # (N, W, W)
 
     # Candidate core pixels are the inner (2 * _CORE_HALF + 1)^2 of each window;
     # their neighbors at +-_NEIGHBOR_STEP are the window shifted by that much.
     s = _NEIGHBOR_STEP
     inner = slice(s, -s)
-    c = win[:, inner, inner]
-    resid = (
-        win[:, : -2 * s, inner]
-        + win[:, 2 * s :, inner]
-        + win[:, inner, : -2 * s]
-        + win[:, inner, 2 * s :]
-        - 4 * c
-    )
-    hit = (resid >= 0) & (resid <= _EXACT_MAX_RESIDUAL)  # (N, K, K)
+    if raw is None:
+        k = 2 * _CORE_HALF + 1
+        hit = np.zeros((n, k, k), dtype=bool)
+    else:
+        win = raw[rows_c[:, :, None], cols_c[:, None, :]].astype(np.int32)
+        c = win[:, inner, inner]
+        resid = (
+            win[:, : -2 * s, inner]
+            + win[:, 2 * s :, inner]
+            + win[:, inner, : -2 * s]
+            + win[:, inner, 2 * s :]
+            - 4 * c
+        )
+        hit = (resid >= 0) & (resid <= _EXACT_MAX_RESIDUAL)  # (N, K, K)
 
     # Absolute coordinates of the candidates, kept separable: rows (N, K, 1) and
     # columns (N, 1, K) broadcast to (N, K, K) wherever they are combined.
@@ -665,6 +680,245 @@ def core_replaced_flags(
             & (peak < saturated_adu)
         )
     return flags
+
+
+def core_replaced_static_flags(
+    centroids, bayer_masks, peak_count, bkgd_count, *, saturated_adu, static_map
+):
+    """
+    Flag star-channels whose core pixel is on a static replacement map.
+
+    Parameters
+    ----------
+    centroids : array-like
+        ``(N, 2)`` star centroids in pixels, columns ``x`` then ``y``.
+    bayer_masks : mapping of str to numpy.ndarray or None
+        Channel name to a boolean array of the frame's shape that is True where
+        a pixel is *not* in that channel, as from `generate_bayer_masks`.
+        Channels whose mask is None are skipped.
+    peak_count : mapping of str to numpy.ndarray
+        Channel name to the length-N raw maximum pixel of each star in that
+        channel.
+    bkgd_count : mapping of str to numpy.ndarray
+        Channel name to the length-N per-pixel sky of each star in that channel.
+    saturated_adu : float
+        Raw value at and above which a star's ``peak_count`` counts as
+        saturated: the instrument's largest usable ADU value.
+    static_map : numpy.ndarray
+        Boolean map of the frame's shape, from `static_replacement_map` or
+        `StaticMapBuilder`.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        One length-N boolean array per channel whose mask is not None.
+
+    Notes
+    -----
+    This is `core_replaced_flags` without the exact test, so it needs no raw
+    frame: a frame's flags can be updated once the map exists.
+    """
+    return core_replaced_flags(
+        None,
+        centroids,
+        bayer_masks,
+        peak_count,
+        bkgd_count,
+        saturated_adu=saturated_adu,
+        static_map=static_map,
+    )
+
+
+class StaticMapBuilder:
+    """
+    Build a static replacement map from frames given one at a time.
+
+    The map is ``static_map``: None until built, then a boolean map of
+    ``shape`` as `static_replacement_map` returns it (all False when the
+    diagonal control fails or a frame is not integer).
+
+    Parameters
+    ----------
+    shape : tuple of int
+        Shape of the batch's raw frames.
+    saturated_adu : float
+        Raw value at and above which a pixel counts as saturated: the
+        instrument's largest usable ADU value.
+
+    Notes
+    -----
+    Each residual (``S4 - 4c`` and the diagonal control's) keeps one int16
+    reference per pixel, its first-frame value, and two uint8 counts of later
+    frames differing from it by more than ``1.5 * max(STATIC_SCATTER_FLOOR_ADU,
+    STATIC_SCATTER_SKY_FRACTION * sky)``: as read, with the smaller of the
+    first and current phase sky; and scaled by first over current sky, with
+    the first. A frame saturated near the pixel is a mismatch in every count.
+    A pixel is on the map when either count is at most ``n // 4`` of ``n``
+    frames. The state, about 16.5 MB for a Seestar S50, is freed once built.
+    """
+
+    def __init__(self, shape, *, saturated_adu) -> None:
+        self._shape = shape
+        self._saturated_adu = saturated_adu
+        interior = (shape[0] - 2 * EDGE_PX, shape[1] - 2 * EDGE_PX)
+        # Indexed [residual] and [residual, variant]: residual 0 is the axis
+        # one, 1 the diagonal control; variant 0 as read, 1 sky-scaled.
+        self._reference = np.zeros((2, *interior), dtype=np.int16)
+        self._mismatches = np.zeros((2, 2, *interior), dtype=np.uint8)
+        self._n = 0
+        self.static_map = None
+
+    def add(self, raw) -> None:
+        """
+        Count one raw frame; build the map at the `STATIC_MAP_FRAMES`-th.
+
+        Parameters
+        ----------
+        raw : numpy.ndarray
+            Raw 2-D frame of the batch's shape.
+
+        Raises
+        ------
+        ValueError
+            If ``raw`` is not of the builder's shape.
+
+        Notes
+        -----
+        Does nothing once the map exists. A non-integer frame gives an
+        all-False map at once, logged at INFO.
+        """
+        raw = np.asarray(raw)
+        if raw.shape != tuple(self._shape):
+            msg = f"Frame shape {raw.shape} is not the batch's {tuple(self._shape)}."
+            raise ValueError(msg)
+        if self.static_map is not None:
+            return
+        if not _is_integer_frame(raw):
+            logger.info(
+                "Static replacement map needs the camera's raw integer frames; "
+                "this one is %s, so no static map is used.",
+                raw.dtype,
+            )
+            self._set_map(np.zeros(self._shape, dtype=bool))
+            return
+
+        s = _NEIGHBOR_STEP
+        sky = _phase_skies(raw)
+        first = self._n == 0
+        if first:
+            self._first_sky = sky
+        sky0 = self._first_sky
+        # Per phase [py, px], as read and scaled. A phase whose sky is 0 here
+        # is divided by 1 instead; its scaled count is put off the map below.
+        tolerance_read, tolerance_scaled = _STREAMING_TOLERANCE_MULTIPLE * np.maximum(
+            STATIC_SCATTER_FLOOR_ADU,
+            STATIC_SCATTER_SKY_FRACTION * np.array([np.minimum(sky0, sky), sky0]),
+        )
+        tolerance_scaled = tolerance_scaled.astype(np.float32)
+        scale = (sky0 / np.where(sky > 0, sky, 1)).astype(np.float32)
+
+        n_rows, n_cols = self._reference.shape[1:]
+        # Interior column j is frame column s + j.
+        col_parity = (s + np.arange(n_cols)) % 2
+        int16 = np.iinfo(np.int16)
+        for y0 in range(0, n_rows, _ROW_BLOCK):
+            rows = min(_ROW_BLOCK, n_rows - y0)
+            phase = (((s + y0 + np.arange(rows)) % 2)[:, None], col_parity)
+            # Frame rows y0 .. y0 + rows + 2 * s hold interior rows y0 .. y0 +
+            # rows and their neighbors, as in _constant_residual_map.
+            slab = raw[y0 : y0 + rows + 2 * s]
+            # Of one frame, the mask is where this frame reaches the ceiling.
+            saturated = _saturated_mask([slab], self._saturated_adu)[s:-s, s:-s]
+            for k, offsets in enumerate((_AXIS_OFFSETS, _DIAGONAL_OFFSETS)):
+                residual = _residual(slab, offsets)[s:-s, s:-s]  # int32
+                reference = self._reference[k, y0 : y0 + rows]
+                count = self._mismatches[k, :, y0 : y0 + rows]
+                if first:
+                    reference[...] = np.clip(residual, int16.min, int16.max)
+                    count[...] = saturated
+                    # At most STATIC_MAP_FRAMES frames are counted, so this
+                    # stays off the map and uint8 cannot wrap.
+                    outside = (residual < int16.min) | (residual > int16.max)
+                    count[:, outside] = STATIC_MAP_FRAMES
+                    continue
+                as_read = np.abs(residual - reference) > tolerance_read[phase]
+                scaled = residual.astype(np.float32) * scale[phase] - reference
+                mismatch = np.stack([as_read, np.abs(scaled) > tolerance_scaled[phase]])
+                count += mismatch | saturated
+        # A phase with no sky in some frame has no scaled count. Interior row
+        # (column) i is frame row (column) s + i.
+        for py, px in np.argwhere(sky <= 0):
+            self._mismatches[:, 1, (py - s) % 2 :: 2, (px - s) % 2 :: 2] = (
+                STATIC_MAP_FRAMES
+            )
+        self._n += 1
+        if self._n == STATIC_MAP_FRAMES:
+            self._build()
+
+    def finish(self) -> None:
+        """
+        Build the map from the frames added so far, if it does not exist.
+
+        Notes
+        -----
+        Fewer than `STATIC_MAP_MIN_FRAMES` frames build no map and log a
+        WARNING. Does nothing once the map exists.
+        """
+        if self.static_map is not None:
+            return
+        if self._n < STATIC_MAP_MIN_FRAMES:
+            logger.warning(
+                "Only %d frames reached the static replacement map; at least "
+                "%d are needed to rule out chance matches, so no static map "
+                "is used.",
+                self._n,
+                STATIC_MAP_MIN_FRAMES,
+            )
+            return
+        self._build()
+
+    def reflag(self, inputs):
+        """
+        Flag a frame's stars on the map, without its raw frame.
+
+        Parameters
+        ----------
+        inputs : bandaid.instruments.StarFlagInputs
+            The frame's centroids, Bayer masks and gate columns; ``raw`` is
+            not used.
+
+        Returns
+        -------
+        dict of str to numpy.ndarray or None
+            None while there is no map; otherwise
+            `core_replaced_static_flags` for the frame's stars.
+        """
+        if self.static_map is None:
+            return None
+        return core_replaced_static_flags(
+            inputs.centroids,
+            inputs.bayer_masks,
+            inputs.peak_count,
+            inputs.bkgd_count,
+            saturated_adu=self._saturated_adu,
+            static_map=self.static_map,
+        )
+
+    def _build(self):
+        s = _NEIGHBOR_STEP
+        limit = self._n // 4
+        static = np.zeros(self._shape, dtype=bool)
+        n_diag = 0
+        for y0 in range(0, self._reference.shape[1], _ROW_BLOCK):
+            # Either variant within the limit, per residual: (2, rows, columns).
+            on = (self._mismatches[:, :, y0 : y0 + _ROW_BLOCK] <= limit).any(axis=1)
+            static[s + y0 : s + y0 + on.shape[1], s:-s] = on[0]
+            n_diag += int(on[1].sum())
+        self._set_map(_diagonal_control(static, n_diag))
+
+    def _set_map(self, static_map):
+        self.static_map = static_map
+        self._reference = self._mismatches = None
 
 
 def _flag_core_replaced(inputs, state):
