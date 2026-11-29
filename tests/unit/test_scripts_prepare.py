@@ -432,8 +432,8 @@ class TestPrepareBatch:
         assert excinfo.value.__cause__ is cause
 
     def test_state_frames_with_incremental_star_flags_raise(self, mocker):
-        """Raw state frames and a streaming start cannot be combined."""
-        _patch_prep_with_shape(mocker)
+        """Raw state frames and a streaming start cannot be combined, up front."""
+        patched = _patch_prep_with_shape(mocker)
 
         with pytest.raises(ValueError, match="state_frames"):
             scripts.prepare_batch(
@@ -442,6 +442,9 @@ class TestPrepareBatch:
                 state_frames=[np.zeros(_STATE_SHAPE, dtype=np.uint16)],
                 incremental_star_flags=True,
             )
+
+        patched.calibration_sequence.assert_not_called()
+        patched.query_field_catalog.assert_not_called()
 
     def test_prepare_gets_the_prep_frames_metadata(self, mocker):
         """``prepare`` gets the metadata of the frame the batch is prepared from."""
