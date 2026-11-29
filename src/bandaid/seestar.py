@@ -761,10 +761,11 @@ class StaticMapBuilder:
         self._shape = shape
         self._saturated_adu = saturated_adu
         interior = (shape[0] - 2 * EDGE_PX, shape[1] - 2 * EDGE_PX)
-        # Indexed [residual] and [residual, variant]: residual 0 is the axis
-        # one, 1 the diagonal control; variant 0 as read, 1 sky-scaled.
-        self._reference = np.zeros((2, *interior), dtype=np.int16)
-        self._mismatches = np.zeros((2, 2, *interior), dtype=np.uint8)
+        # One array per residual, so that none is larger than a raw frame:
+        # entry 0 is the axis residual, 1 the diagonal control. Each count
+        # array is indexed [variant]: 0 as read, 1 sky-scaled.
+        self._reference = [np.zeros(interior, dtype=np.int16) for _ in range(2)]
+        self._mismatches = [np.zeros((2, *interior), dtype=np.uint8) for _ in range(2)]
         self._n = 0
         self.static_map = None
 
@@ -817,7 +818,7 @@ class StaticMapBuilder:
         tolerance_scaled = tolerance_scaled.astype(np.float32)
         scale = (sky0 / np.where(sky > 0, sky, 1)).astype(np.float32)
 
-        n_rows, n_cols = self._reference.shape[1:]
+        n_rows, n_cols = self._reference[0].shape
         # Interior column j is frame column s + j.
         col_parity = (s + np.arange(n_cols)) % 2
         int16 = np.iinfo(np.int16)
@@ -831,8 +832,8 @@ class StaticMapBuilder:
             saturated = _saturated_mask([slab], self._saturated_adu)[s:-s, s:-s]
             for k, offsets in enumerate((_AXIS_OFFSETS, _DIAGONAL_OFFSETS)):
                 residual = _residual(slab, offsets)[s:-s, s:-s]  # int32
-                reference = self._reference[k, y0 : y0 + rows]
-                count = self._mismatches[k, :, y0 : y0 + rows]
+                reference = self._reference[k][y0 : y0 + rows]
+                count = self._mismatches[k][:, y0 : y0 + rows]
                 if first:
                     reference[...] = np.clip(residual, int16.min, int16.max)
                     count[...] = saturated
@@ -848,9 +849,8 @@ class StaticMapBuilder:
         # A phase with no sky in some frame has no scaled count. Interior row
         # (column) i is frame row (column) s + i.
         for py, px in np.argwhere(sky <= 0):
-            self._mismatches[:, 1, (py - s) % 2 :: 2, (px - s) % 2 :: 2] = (
-                STATIC_MAP_FRAMES
-            )
+            off = (1, slice((py - s) % 2, None, 2), slice((px - s) % 2, None, 2))
+            self._mismatches[0][off] = self._mismatches[1][off] = STATIC_MAP_FRAMES
         self._n += 1
         if self._n == STATIC_MAP_FRAMES:
             self._build()
@@ -909,11 +909,14 @@ class StaticMapBuilder:
         limit = self._n // 4
         static = np.zeros(self._shape, dtype=bool)
         n_diag = 0
-        for y0 in range(0, self._reference.shape[1], _ROW_BLOCK):
-            # Either variant within the limit, per residual: (2, rows, columns).
-            on = (self._mismatches[:, :, y0 : y0 + _ROW_BLOCK] <= limit).any(axis=1)
-            static[s + y0 : s + y0 + on.shape[1], s:-s] = on[0]
-            n_diag += int(on[1].sum())
+        for y0 in range(0, self._reference[0].shape[0], _ROW_BLOCK):
+            # Either variant within the limit, for the axis and diagonal residual.
+            axis, diagonal = (
+                (count[:, y0 : y0 + _ROW_BLOCK] <= limit).any(axis=0)
+                for count in self._mismatches
+            )
+            static[s + y0 : s + y0 + len(axis), s:-s] = axis
+            n_diag += int(diagonal.sum())
         self._set_map(_diagonal_control(static, n_diag))
 
     def _set_map(self, static_map):
