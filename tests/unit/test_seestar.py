@@ -28,9 +28,11 @@ from bandaid.seestar import (
     STATIC_SCATTER_SKY_FRACTION,
     _CONTROL_MAX_FRACTION,
     _CONTROL_MAX_PIXELS,
+    StaticMapBuilder,
     _phase_skies,
     _prepare_core_replaced,
     core_replaced_flags,
+    core_replaced_static_flags,
     replacement_map,
     replacement_residual,
     static_replacement_map,
@@ -1218,3 +1220,274 @@ def test_core_replaced_prepare_reads_the_ceiling_from_the_metadata(ceiling, kept
     result = CORE_REPLACED.prepare(frames, {"largest_usable_adu_value": ceiling})
     names = STATIC_KEPT if kept else STATIC_KEPT - {"large_offset"}
     np.testing.assert_array_equal(np.argwhere(result).tolist(), _yx(names))
+
+
+# --------------------------------------------------------------------------
+# StaticMapBuilder and core_replaced_static_flags
+# --------------------------------------------------------------------------
+
+
+def _builder(frames):
+    """Feed ``frames`` to a `StaticMapBuilder` in order."""
+    builder = StaticMapBuilder(frames[0].shape, saturated_adu=SATURATED_ADU)
+    for f in frames:
+        builder.add(f)
+    return builder
+
+
+@pytest.mark.parametrize(("outlier", "kept"), [(5, True), (0, False)])
+def test_builder_keeps_constant_residuals_despite_a_later_outlier(outlier, kept):
+    """
+    Additive and sky-proportional residuals survive an outlier in a later frame.
+
+    The sky ramps from 500 to 2500 ADU. A residual of 300 ADU matches the first
+    frame's as read, one of 4 % of the sky matches it once scaled by the sky.
+    One frame throws both 3000 ADU off, as a passing star would: a later frame
+    is one mismatch, but the first frame is the reference both are compared
+    with, so there it costs both pixels.
+    """
+    skies = np.linspace(500, 2500, STATIC_MAP_FRAMES).round().astype(int)
+    additive = STATIC_PIXELS["large_offset"]
+    proportional = (20, 20)
+    frames = []
+    for i, sky in enumerate(skies):
+        f = _frame(stars=(), seed=200 + i, noise=int(sky) // 10, sky=int(sky))
+        broken = 3000 if i == outlier else 0
+        _set_residual(f, *additive, d=300 + broken)
+        _set_residual(f, *proportional, d=round(0.04 * sky) + broken)
+        frames.append(f)
+    result = _builder(frames).static_map
+    expected = sorted([y, x] for x, y in (additive, proportional)) if kept else []
+    np.testing.assert_array_equal(np.argwhere(result).tolist(), expected)
+
+
+def test_builder_falling_sky_gives_no_chance_pixel(caplog):
+    """
+    On a sky falling tenfold the as-read tolerance follows the fainter sky.
+
+    The noise is the square root of the sky, as photon noise is. Taken from the
+    bright first frame alone, the tolerance would admit ordinary pixels of the
+    faint later frames and trip the diagonal control; only the planted pixel is
+    mapped.
+    """
+    skies = np.geomspace(10000, 1000, STATIC_MAP_FRAMES).round().astype(int)
+    x, y = STATIC_PIXELS["large_offset"]
+    frames = []
+    for i, sky in enumerate(skies):
+        f = _frame(stars=(), seed=1000 + i, noise=int(np.sqrt(sky)), sky=int(sky))
+        _set_residual(f, x, y, d=300)
+        frames.append(f)
+    with caplog.at_level(logging.DEBUG, logger="bandaid.seestar"):
+        result = _builder(frames).static_map
+    np.testing.assert_array_equal(np.argwhere(result).tolist(), [[y, x]])
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize(("dark_frame", "kept"), [(None, True), (5, False)])
+def test_builder_scales_by_the_pixels_own_phase_sky(dark_frame, kept):
+    """
+    A residual proportional to its own phase's sky is kept as the sky color shifts.
+
+    The (0, 0) phase brightens from 500 to 3000 ADU while the (1, 1) phase, the
+    planted pixel's, fades from 2500 to 500. If that phase reads 0 in one later
+    frame it has no scaled count, and the pixel is lost.
+    """
+    bright = np.linspace(500, 3000, STATIC_MAP_FRAMES).round().astype(int)
+    fading = np.linspace(2500, 500, STATIC_MAP_FRAMES).round().astype(int)
+    x, y = 11, 11
+    frames = []
+    for i in range(STATIC_MAP_FRAMES):
+        f = _phase_frame(((bright[i], SKY), (SKY, fading[i])), seed=800 + i)
+        if i == dark_frame:
+            f[1::2, 1::2] = 0
+        _set_residual(f, x, y, d=round(0.06 * fading[i]))
+        frames.append(f)
+    result = _builder(frames).static_map
+    np.testing.assert_array_equal(
+        np.argwhere(result).tolist(), [[y, x]] if kept else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("skies", "residuals", "kept"),
+    [((2000, 4000), (135, 180), False), ((4000, 2000), (201, 123), True)],
+)
+def test_builder_tolerances_on_a_changed_sky(skies, residuals, kept):
+    """
+    The as-read tolerance follows the smaller sky, the scaled one the first.
+
+    Sky rising from 2000 to 4000 ADU: a residual 45 ADU off its first value,
+    as read and once scaled alike, is outside both tolerances of 30 (it would
+    be inside 60, taken from the current or the larger sky). Sky falling from
+    4000 to 2000: a residual 45 ADU off its first value once scaled is inside
+    the scaled tolerance of 60 (it would be outside 30, taken from the smaller
+    sky), and far off as read. A constant 300 ADU pixel is mapped in both.
+    """
+    control = STATIC_PIXELS["large_offset"]
+    x, y = STATIC_PIXELS["wide"]
+    frames = []
+    for i in range(STATIC_MAP_FRAMES):
+        f = _frame(stars=(), seed=300 + i, noise=200, sky=skies[i > 0])
+        _set_residual(f, *control, d=300)
+        _set_residual(f, x, y, d=residuals[i > 0])
+        frames.append(f)
+    result = _builder(frames).static_map
+    expected = sorted([[control[1], control[0]]] + ([[y, x]] if kept else []))
+    np.testing.assert_array_equal(np.argwhere(result).tolist(), expected)
+
+
+def test_builder_map_lands_at_the_twentieth_add():
+    """
+    The map is built by the 20th frame added; later frames and `finish` change nothing.
+
+    Until then `reflag` has no map to flag with; afterwards it flags a star on a
+    mapped pixel with no raw frame, but not a saturated one on another.
+    """
+    frames = _static_frames(k=STATIC_MAP_FRAMES + 1)
+    builder = _builder(frames[: STATIC_MAP_FRAMES - 1])
+    stars = [STATIC_PIXELS["large_offset"], STATIC_PIXELS["small_negative"]]
+    peak_count, bkgd_count = _gates(2)
+    for ch in CHANNELS:
+        peak_count[ch][1] = SATURATED_ADU
+    inputs = StarFlagInputs(
+        raw=None,
+        centroids=np.array(stars, dtype=float),
+        bayer_masks=_bayer_masks("RGGB"),
+        peak_count=peak_count,
+        bkgd_count=bkgd_count,
+        metadata={},
+    )
+    assert builder.static_map is None
+    assert builder.reflag(inputs) is None
+
+    builder.add(frames[STATIC_MAP_FRAMES - 1])
+    static_map = builder.static_map
+    np.testing.assert_array_equal(np.argwhere(static_map).tolist(), _yx(STATIC_KEPT))
+    _assert_flags(
+        builder.reflag(inputs),
+        {"TR": [True, False], "TG": [False, False], "TB": [False, False]},
+    )
+
+    builder.add(frames[STATIC_MAP_FRAMES])
+    builder.finish()
+    assert builder.static_map is static_map
+
+
+def test_builder_rejects_a_frame_of_another_shape():
+    """A frame whose shape is not the batch's is an error."""
+    builder = StaticMapBuilder(SHAPE, saturated_adu=SATURATED_ADU)
+    with pytest.raises(ValueError, match="shape"):
+        builder.add(np.zeros((SHAPE[0] + 1, SHAPE[1]), dtype=np.uint16))
+
+
+def test_builder_finish_below_fifteen_frames_warns(caplog):
+    """From 14 frames `finish` builds no map and warns."""
+    builder = _builder(_static_frames(k=STATIC_MAP_MIN_FRAMES - 1))
+    with caplog.at_level(logging.WARNING, logger="bandaid.seestar"):
+        builder.finish()
+    assert builder.static_map is None
+    assert "Only 14 frames" in caplog.text
+
+
+@pytest.mark.parametrize(("n_broken", "kept"), [(3, True), (4, False)])
+def test_builder_limit_is_a_quarter_of_the_frames(n_broken, kept):
+    """Of 15 frames, a pixel may mismatch in 3, not 4."""
+    x, y = STATIC_PIXELS["large_offset"]
+    frames = _static_frames(k=STATIC_MAP_MIN_FRAMES)
+    for f in frames[1 : n_broken + 1]:
+        _set_residual(f, x, y, d=3300)
+    builder = _builder(frames)
+    builder.finish()
+    names = STATIC_KEPT if kept else STATIC_KEPT - {"large_offset"}
+    np.testing.assert_array_equal(np.argwhere(builder.static_map).tolist(), _yx(names))
+
+
+def test_builder_diagonal_control_switches_the_map_off(caplog):
+    """11 diagonal matches against 3 axis pixels switch the map off, with a WARNING."""
+    n_diag = _CONTROL_MAX_PIXELS + 1
+    frames = _static_frames(k=STATIC_MAP_FRAMES)
+    for f in frames:
+        for x, y in DIAGONAL_PIXELS[:n_diag]:
+            _set_diagonal_residual(f, x, y, d=300)
+    with caplog.at_level(logging.DEBUG, logger="bandaid.seestar"):
+        result = _builder(frames).static_map
+    np.testing.assert_array_equal(result, np.zeros(SHAPE, dtype=bool))
+    warning_records = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warning_records) == 1
+    counts = re.findall(r"\d+", warning_records[0].getMessage())
+    assert counts == [str(n_diag), str(len(STATIC_KEPT))]
+
+
+@pytest.mark.parametrize(
+    ("n_saturated", "kept"),
+    [(STATIC_MAP_FRAMES // 4, True), (STATIC_MAP_FRAMES // 4 + 1, False)],
+)
+def test_builder_saturated_frames_are_mismatches(n_saturated, kept):
+    """
+    A frame saturated next to a pixel is a mismatch, the first frame included.
+
+    A diagonal neighbor of a constant-residual pixel reaches `SATURATED_ADU`
+    in the first frames: 5 of 20 keep the pixel, 6 drop it.
+    """
+    x, y = STATIC_PIXELS["large_offset"]
+    frames = _static_frames(k=STATIC_MAP_FRAMES)
+    for f in frames[:n_saturated]:
+        f[y + 2, x + 2] = SATURATED_ADU
+    result = _builder(frames).static_map
+    names = STATIC_KEPT if kept else STATIC_KEPT - {"large_offset"}
+    np.testing.assert_array_equal(np.argwhere(result).tolist(), _yx(names))
+
+
+def test_builder_stationary_saturated_core_is_off_both_maps(caplog):
+    """
+    A clipped core that stays put is a mismatch in the diagonal counts too.
+
+    Inside a 9x9 plateau at the ADC ceiling every residual is 0 in every frame;
+    counted as matches, its 25 diagonal pixels would switch the map off.
+    """
+    cx, cy = PLATEAU_CENTER
+    frames = _static_frames(k=STATIC_MAP_FRAMES)
+    for f in frames:
+        f[cy - 4 : cy + 5, cx - 4 : cx + 5] = 65535
+    with caplog.at_level(logging.DEBUG, logger="bandaid.seestar"):
+        result = _builder(frames).static_map
+    np.testing.assert_array_equal(np.argwhere(result).tolist(), _yx(STATIC_KEPT))
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_builder_residual_outside_int16_is_off_the_map():
+    """A constant residual beyond int16 is on the desktop map, not the builder's."""
+    x, y = STATIC_PIXELS["large_offset"]
+    frames = _static_frames(k=STATIC_MAP_FRAMES)
+    for f in frames:
+        _set_residual(f, x, y, d=np.iinfo(np.int16).max + 10)
+    assert _static_map(frames)[y, x]
+    assert not _builder(frames).static_map[y, x]
+
+
+def test_builder_float_frames_give_an_empty_map(caplog):
+    """A float frame gives an all-False map at once, and one INFO line says why."""
+    frames = _static_frames(dtype=np.float64)
+    with caplog.at_level(logging.DEBUG, logger="bandaid.seestar"):
+        builder = _builder(frames)
+        builder.finish()
+    np.testing.assert_array_equal(builder.static_map, np.zeros(SHAPE, dtype=bool))
+    info = [r for r in caplog.records if r.levelno == logging.INFO]
+    assert len(info) == 1
+    assert "raw integer frames" in info[0].getMessage()
+
+
+def test_core_replaced_static_flags_needs_no_raw_frame():
+    """The static half flags a star on a map pixel in its core."""
+    static_map = np.zeros(SHAPE, dtype=bool)
+    static_map[30, 33] = True
+    peak_count, bkgd_count = _gates(1)
+    flags = core_replaced_static_flags(
+        np.array([[32.0, 30.0]]),
+        _bayer_masks("RGGB"),
+        peak_count,
+        bkgd_count,
+        saturated_adu=SATURATED_ADU,
+        static_map=static_map,
+    )
+    _assert_flags(flags, {"TR": [False], "TG": [True], "TB": [False]})
