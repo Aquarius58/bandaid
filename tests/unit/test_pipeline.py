@@ -2757,6 +2757,53 @@ class TestProcessOneImage:
         )
         assert qa == reference.qa
 
+    def test_finish_star_flags_warns_and_keeps_the_frame_with_few_frames(
+        self, seestar_raw_frame, caplog
+    ):
+        """
+        With 12 frames the builder builds no map, so the held frame stays as it was.
+
+        `finish_star_flags` logs the WARNING and `reflag_stars` still returns
+        False, changing nothing.
+        """
+        path, masks = seestar_raw_frame(replaced=False)
+        raw = _load_frame(path).data
+        wcs = _make_tan_wcs(crval=_SYNTHETIC_FIELD_CENTER)
+        xs, ys = zip(*_SOURCE_POSITIONS, strict=True)
+        on_sky = wcs.pixel_to_world(
+            np.array(xs, dtype=float), np.array(ys, dtype=float)
+        )
+        builder = CORE_REPLACED.start(
+            {"height": 480, "width": 480, "largest_usable_adu_value": 65535}
+        )
+        prep = BatchPrep(
+            radecs=_REF_RADECS,
+            photometry_coords=SkyCoord(on_sky.ra.degree, on_sky.dec.degree, unit="deg"),
+            cnn=None,
+            bayer_masks=masks,
+            center=_SYNTHETIC_FIELD_CENTER,
+            fov_rad=1.0,
+            shape=(480, 480),
+            config=PhotometryConfig(
+                instrument=load_instrument("Seestar50"),
+                centroid=CentroidConfig(model_faint_positions=False),
+            ),
+            star_flag_state={"seestar_core_replaced": builder},
+        )
+        held = process_frame(path, prep, user_specific_metadata=_WRITABLE_METADATA)
+        before = {name: table.copy() for name, table in held.by_filter.items()}
+        for _ in range(11):
+            builder.add(raw)
+
+        with caplog.at_level(logging.WARNING, logger="bandaid.seestar"):
+            scripts.finish_star_flags(prep)
+
+        assert "Only 12 frames" in caplog.text
+        assert builder.static_map is None
+        assert scripts.reflag_stars(held.by_filter, prep) is False
+        for name, table in held.by_filter.items():
+            assert table.pformat(max_lines=-1) == before[name].pformat(max_lines=-1)
+
     def test_opens_the_file_exactly_once(self, l4_frame, fromfile_spy):
         """process_one_image opens the file exactly once end-to-end (#44)."""
         path, masks = l4_frame

@@ -1830,9 +1830,13 @@ class _ToyBuilder:
 
     def __init__(self, answer) -> None:
         self.answer = answer
+        self.finished = 0
 
     def reflag(self, _inputs):
         return self.answer
+
+    def finish(self):
+        self.finished += 1
 
 
 class TestReflagStars:
@@ -1919,3 +1923,29 @@ class TestReflagStars:
 
         with pytest.raises(ValueError, match="one entry per star"):
             bandaid.reflag_stars(tables, self._prep(_ToyBuilder(answer)))
+
+
+class TestFinishStarFlags:
+    """Unit tests for ``finish_star_flags``."""
+
+    def test_finishes_each_builder_once(self):
+        """Every builder in the state is finished, once."""
+        builders = {"a": _ToyBuilder(None), "b": _ToyBuilder(None)}
+        prep = dataclasses.replace(_dummy_prep(), star_flag_state=builders)
+
+        bandaid.finish_star_flags(prep)
+
+        assert [b.finished for b in builders.values()] == [1, 1]
+
+    def test_state_without_a_builder_is_left_alone(self):
+        """No state, or a finished map array, is not an error and not changed."""
+        static_map = np.zeros((4, 4), dtype=bool)
+        prep = dataclasses.replace(
+            _dummy_prep(), star_flag_state={"seestar_core_replaced": static_map}
+        )
+
+        bandaid.finish_star_flags(prep)
+        bandaid.finish_star_flags(dataclasses.replace(prep, star_flag_state={}))
+
+        assert not static_map.any()
+        assert prep.star_flag_state["seestar_core_replaced"] is static_map
