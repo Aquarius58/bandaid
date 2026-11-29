@@ -564,9 +564,10 @@ def core_replaced_flags(
 
     Parameters
     ----------
-    raw : numpy.ndarray
+    raw : numpy.ndarray or None
         Raw 2-D frame, indexed ``[y, x]``, of any integer dtype whose values fit
-        in 29 bits; any 16-bit camera does.
+        in 29 bits; any 16-bit camera does. None skips the exact test and
+        flags from ``static_map`` alone, which must then be given.
     centroids : array-like
         ``(N, 2)`` star centroids in pixels, columns ``x`` then ``y``.
     bayer_masks : mapping of str to numpy.ndarray or None
@@ -616,6 +617,7 @@ def core_replaced_flags(
         logger.debug("Frame is not integer; no core-replacement flags.")
         return {ch: np.zeros(n, dtype=bool) for ch in channels}
 
+    # With no raw frame, the map gives the frame's shape.
     ny, nx = static_map.shape if raw is None else raw.shape
     # Plane-fit failures leave NaN centroid rows; examine pixel (0, 0) for
     # them instead, which keeps the integer cast warning-free, and drop their
@@ -633,9 +635,14 @@ def core_replaced_flags(
     s = _NEIGHBOR_STEP
     inner = slice(s, -s)
     if raw is None:
+        # No raw frame, so the exact test cannot run: no candidate pixel is a
+        # hit yet, and only the static map, below, can make one.
         k = 2 * _CORE_HALF + 1
         hit = np.zeros((n, k, k), dtype=bool)
     else:
+        # The exact test. `win` is each star's window, (N, W, W); `resid` is
+        # S4 - 4c at its candidate pixels, (N, K, K), the four neighbors being
+        # the window shifted by +-s rows or columns.
         win = raw[rows_c[:, :, None], cols_c[:, None, :]].astype(np.int32)
         c = win[:, inner, inner]
         resid = (
@@ -645,7 +652,8 @@ def core_replaced_flags(
             + win[:, inner, 2 * s :]
             - 4 * c
         )
-        hit = (resid >= 0) & (resid <= _EXACT_MAX_RESIDUAL)  # (N, K, K)
+        # The camera writes floor(S4 / 4), which leaves S4 - 4c in 0..3.
+        hit = (resid >= 0) & (resid <= _EXACT_MAX_RESIDUAL)
 
     # Absolute coordinates of the candidates, kept separable: rows (N, K, 1) and
     # columns (N, 1, K) broadcast to (N, K, K) wherever they are combined.
@@ -716,7 +724,9 @@ def core_replaced_static_flags(
     Notes
     -----
     This is `core_replaced_flags` without the exact test, so it needs no raw
-    frame: a frame's flags can be updated once the map exists.
+    frame: a frame's flags can be updated once the map exists. The result
+    holds the map's flags only. Combine it with the frame's earlier flags by
+    OR; replacing them would drop what the exact test found.
     """
     return core_replaced_flags(
         None,
@@ -891,7 +901,8 @@ class StaticMapBuilder:
         -------
         dict of str to numpy.ndarray or None
             None while there is no map; otherwise
-            `core_replaced_static_flags` for the frame's stars.
+            `core_replaced_static_flags` for the frame's stars: the map's
+            flags alone, to be ORed into the flags the frame already has.
         """
         if self.static_map is None:
             return None
