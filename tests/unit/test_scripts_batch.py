@@ -1822,3 +1822,89 @@ class TestWriteQaManifest:
         assert row["plane_fallback"] == "False"
         assert row["plane_n_used"] == "28"
         assert row["n_good_stars"] == ""
+
+
+class _ToyBuilder:
+    """A star-flag builder that answers ``answer`` (None while it has no answer)."""
+
+    def __init__(self, answer) -> None:
+        self.answer = answer
+
+    def reflag(self, _inputs):
+        return self.answer
+
+
+class TestReflagStars:
+    """Unit tests for ``reflag_stars``."""
+
+    @staticmethod
+    def _prep(builder) -> scripts.BatchPrep:
+        """Return a prep whose state holds ``builder`` and the channel masks."""
+        return dataclasses.replace(
+            _dummy_prep(),
+            bayer_masks=dict.fromkeys(("TR", "TG", "TB")),
+            star_flag_state={"toy_builder": builder},
+        )
+
+    @staticmethod
+    def _tables(by_filter) -> dict:
+        """Return the four channel tables with a ``toy_flag`` column, True on row 0."""
+        tables = by_filter(filters=("TR", "TG", "TB", "L4"))
+        for table in tables.values():
+            table["toy_flag"] = np.arange(len(table)) == 0
+        return tables
+
+    def test_waiting_builder_returns_false_and_changes_nothing(self, by_filter):
+        """A builder with no answer yet leaves every table as it was."""
+        tables = self._tables(by_filter)
+        before = {name: table["toy_flag"].copy() for name, table in tables.items()}
+
+        done = bandaid.reflag_stars(tables, self._prep(_ToyBuilder(None)))
+
+        assert done is False
+        for name, table in tables.items():
+            np.testing.assert_array_equal(table["toy_flag"], before[name])
+
+    def test_answer_is_ored_into_every_table(self, by_filter):
+        """
+        An answer is ORed into every table, whichever channel it came from.
+
+        A star flagged in one channel is flagged in all, and flags the table
+        already had stay.
+        """
+        tables = self._tables(by_filter)
+        n_stars = len(tables["TR"])
+        answer = {
+            "TR": np.zeros(n_stars, dtype=bool),
+            "TG": np.arange(n_stars) == 1,
+            "TB": np.zeros(n_stars, dtype=bool),
+        }
+
+        done = bandaid.reflag_stars(tables, self._prep(_ToyBuilder(answer)))
+
+        assert done is True
+        expected = np.arange(n_stars) <= 1
+        for table in tables.values():
+            np.testing.assert_array_equal(table["toy_flag"], expected)
+
+    def test_no_builder_returns_true_and_changes_nothing(self, by_filter):
+        """A prep whose state holds no builder is done at once."""
+        tables = self._tables(by_filter)
+        before = {name: table["toy_flag"].copy() for name, table in tables.items()}
+        prep = dataclasses.replace(
+            self._prep(_ToyBuilder(None)), star_flag_state={"toy_builder": object()}
+        )
+
+        done = bandaid.reflag_stars(tables, prep)
+
+        assert done is True
+        for name, table in tables.items():
+            np.testing.assert_array_equal(table["toy_flag"], before[name])
+
+    def test_mis_shaped_answer_raises(self, by_filter):
+        """An answer that is not one entry per star is an error."""
+        tables = self._tables(by_filter)
+        answer = {"TR": np.zeros(len(tables["TR"]) + 1, dtype=bool)}
+
+        with pytest.raises(ValueError, match="one entry per star"):
+            bandaid.reflag_stars(tables, self._prep(_ToyBuilder(answer)))

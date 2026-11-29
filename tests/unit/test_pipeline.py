@@ -26,7 +26,7 @@ from eloy import detection
 from skimage.measure import label, regionprops
 from skimage.morphology import binary_opening
 
-from bandaid import instruments, photometry
+from bandaid import instruments, photometry, scripts
 from bandaid.ballet import NumpyBallet
 from bandaid.config import (
     CentroidConfig,
@@ -75,7 +75,13 @@ from bandaid.photometry import (
 from bandaid.photometry import (
     centroid_stars as real_centroid_stars,
 )
-from bandaid.scripts import BatchPrep, estimate_center_from_header, process_frame
+from bandaid.scripts import (
+    BatchPrep,
+    estimate_center_from_header,
+    process_frame,
+    qa_record_ok,
+)
+from bandaid.seestar import CORE_REPLACED
 from bandaid.writers import write_starlist_set
 
 
@@ -2662,6 +2668,94 @@ class TestProcessOneImage:
                 good = good_star_mask(table, table.meta["full_image_meta"])
                 assert good[_REPLACED_STAR] != dropped
                 assert good.sum() == len(_SOURCE_POSITIONS) - int(dropped)
+
+    def test_reflag_stars_rewrites_a_held_frame_as_if_the_map_were_known(
+        self, seestar_raw_frame, tmp_path
+    ):
+        """
+        A frame held before the map exists ends up as if it had the map all along.
+
+        The first frame goes through `process_frame` with a started builder and
+        is held; 19 more frames, noisy except for one pixel whose residual stays
+        constant, are added to the builder, which then builds the map and
+        `reflag_stars` re-flags the held tables. Tables, written file and QA
+        record equal those of `process_frame` given the finished map as state.
+        """
+        path, masks = seestar_raw_frame(replaced=False)
+        raw = _load_frame(path).data
+        wcs = _make_tan_wcs(crval=_SYNTHETIC_FIELD_CENTER)
+        xs, ys = zip(*_SOURCE_POSITIONS, strict=True)
+        on_sky = wcs.pixel_to_world(
+            np.array(xs, dtype=float), np.array(ys, dtype=float)
+        )
+        prep = BatchPrep(
+            radecs=_REF_RADECS,
+            photometry_coords=SkyCoord(on_sky.ra.degree, on_sky.dec.degree, unit="deg"),
+            cnn=None,
+            bayer_masks=masks,
+            center=_SYNTHETIC_FIELD_CENTER,
+            fov_rad=1.0,
+            shape=(480, 480),
+            config=PhotometryConfig(
+                instrument=load_instrument("Seestar50"),
+                centroid=CentroidConfig(model_faint_positions=False),
+            ),
+        )
+        builder = CORE_REPLACED.start(
+            {"height": 480, "width": 480, "largest_usable_adu_value": 65535}
+        )
+        prep = dataclasses.replace(
+            prep, star_flag_state={"seestar_core_replaced": builder}
+        )
+
+        held = process_frame(path, prep, user_specific_metadata=_WRITABLE_METADATA)
+
+        assert held.ok, held.error
+        assert held.qa["n_core_replaced"] == 0
+        assert builder.static_map is None
+        y, x = _REPLACED_PIXEL
+        rng = np.random.default_rng(0)
+        residual = sum(
+            int(raw[c]) for c in ((y - 2, x), (y + 2, x), (y, x - 2), (y, x + 2))
+        ) - 4 * int(raw[y, x])
+        for _ in range(19):
+            frame = np.clip(raw + rng.normal(0, 80, raw.shape), 0, 65535)
+            frame = np.rint(frame).astype(np.uint16)
+            frame[y - 2, x] = (
+                4 * int(frame[y, x])
+                + residual
+                - sum(int(frame[c]) for c in ((y + 2, x), (y, x - 2), (y, x + 2)))
+            )
+            builder.add(frame)
+
+        assert scripts.reflag_stars(held.by_filter, prep) is True
+
+        reference = process_frame(
+            path,
+            dataclasses.replace(
+                prep, star_flag_state={"seestar_core_replaced": builder.static_map}
+            ),
+            user_specific_metadata=_WRITABLE_METADATA,
+        )
+        assert reference.qa["n_core_replaced"] == 1
+        for name, table in reference.by_filter.items():
+            for column in table.colnames:
+                np.testing.assert_array_equal(
+                    held.by_filter[name][column], table[column]
+                )
+        written = []
+        for result in (held, reference):
+            out = tmp_path / f"{len(written)}.star"
+            write_starlist_set(result.by_filter, out)
+            written.append(out.read_text())
+        assert written[0] == written[1]
+        qa = qa_record_ok(
+            path,
+            held.by_filter,
+            forced_targets=prep.forced_targets,
+            pointing_offset=held.pointing_offset,
+        )
+        assert qa == reference.qa
 
     def test_opens_the_file_exactly_once(self, l4_frame, fromfile_spy):
         """process_one_image opens the file exactly once end-to-end (#44)."""
