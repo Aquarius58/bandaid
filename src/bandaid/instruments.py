@@ -582,12 +582,22 @@ class StarFlagger:
     n_state_frames : int
         How many raw frames, from the start of the batch, ``prepare`` wants;
         must be positive for ``prepare`` to be called. Default 0 (no state).
+    start : collections.abc.Callable or None
+        ``start(metadata) -> builder``: start a per-batch builder that is
+        filled one frame at a time, from the same metadata ``prepare`` gets.
+        Called once per batch, only when the batch asks for incremental star
+        flags. The builder is whatever ``flag`` accepts as its state, and it
+        has a ``reflag(inputs)`` method (per-channel flags, or None while it
+        has no answer) and a ``finish()`` method. An exception fails the
+        batch as `~bandaid.exceptions.BatchPrepError`. None (default) for a
+        flagger that has no builder.
     """
 
     column: str
     flag: Callable[[StarFlagInputs, object], Mapping]
     prepare: Callable[[Sequence[np.ndarray], Mapping], object] | None = None
     n_state_frames: int = 0
+    start: Callable[[Mapping], object] | None = None
 
 
 def register_star_flagger(name, flagger, *, replace=False):

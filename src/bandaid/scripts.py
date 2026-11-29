@@ -920,6 +920,49 @@ def _star_flag_state(flaggers, state_frames, shape, metadata):
     return state
 
 
+def _start_star_flag_builders(flaggers, state_frames, metadata):
+    """
+    Start each star flagger's incremental builder.
+
+    Parameters
+    ----------
+    flaggers : tuple of (str, StarFlagger)
+        The batch's active flaggers, from `_active_star_flaggers`.
+    state_frames : collections.abc.Sequence of numpy.ndarray
+        The caller's ``state_frames``, which must be empty.
+    metadata : collections.abc.Mapping
+        The prep frame's metadata with the user's overrides applied, handed to
+        each ``start``.
+
+    Returns
+    -------
+    dict
+        Flagger name to the builder its ``start`` returned; flaggers without a
+        ``start`` are left out.
+
+    Raises
+    ------
+    ValueError
+        If ``state_frames`` is not empty.
+    BatchPrepError
+        If a flagger's ``start`` raises; the message names the flagger and
+        the original is chained as ``__cause__``.
+    """
+    if len(state_frames):
+        msg = "state_frames cannot be combined with incremental_star_flags"
+        raise ValueError(msg)
+    builders = {}
+    for name, flagger in flaggers:
+        if flagger.start is None:
+            continue
+        try:
+            builders[name] = flagger.start(metadata)
+        except Exception as exc:
+            msg = f"star flagger {name!r} failed to start: {exc}"
+            raise BatchPrepError(msg) from exc
+    return builders
+
+
 def _load_state_frames(frames, prep, first_frame):
     """
     Load the raw frames the batch's star flaggers build their state from.
@@ -1008,6 +1051,7 @@ def prepare_batch(
     user_specific_metadata=None,
     state_frames=(),
     photometry_faint_mag_limit=None,
+    incremental_star_flags=False,
 ):
     """
     Compute the once-per-batch photometry inputs from the prep frame.
@@ -1082,6 +1126,12 @@ def prepare_batch(
         Replaces the resolved instrument's ``photometry_faint_mag_limit`` for
         this batch, on the instrument the returned `BatchPrep` carries. None
         (default) keeps the profile's value.
+    incremental_star_flags : bool, optional
+        If True, each active flagger with a ``start`` has its builder started
+        from the prep frame's metadata and stored by flagger name in the
+        returned bundle's ``star_flag_state``, to be filled frame by frame.
+        Cannot be combined with ``state_frames``. False (default) starts
+        nothing.
 
     Returns
     -------
@@ -1109,7 +1159,8 @@ def prepare_batch(
         frame): `prepare_batch` is the one caller that treats that as fatal.
         Also raised if a star flagger's ``prepare`` raises while building its
         state from ``state_frames``: the message names the flagger and the
-        original is chained as ``__cause__``. Also raised, before any frame is
+        original is chained as ``__cause__``; likewise if a flagger's ``start``
+        raises. Also raised, before any frame is
         walked, if the instrument's ``obs_time_zone`` is ``"local"`` and
         ``user_specific_metadata`` has no ``time_zone`` or one that names no
         zone.
@@ -1124,7 +1175,8 @@ def prepare_batch(
         If ``config.instrument_star_flags`` is True and the instrument names
         a star flagger that is not registered (see
         `~bandaid.instruments.star_flaggers_for`), or if
-        ``photometry_faint_mag_limit`` is not a finite number.
+        ``photometry_faint_mag_limit`` is not a finite number, or if
+        ``state_frames`` is given together with ``incremental_star_flags``.
 
     Notes
     -----
@@ -1383,11 +1435,15 @@ def prepare_batch(
         gaia_g=gaia_g,
         prep_file=prep_file,
         prep_metadata=prep_metadata,
-        star_flag_state=_star_flag_state(
-            flaggers,
-            state_frames,
-            (metadata["height"], metadata["width"]),
-            prep_metadata,
+        star_flag_state=(
+            _start_star_flag_builders(flaggers, state_frames, prep_metadata)
+            if incremental_star_flags
+            else _star_flag_state(
+                flaggers,
+                state_frames,
+                (metadata["height"], metadata["width"]),
+                prep_metadata,
+            )
         ),
         g_cut=_batch_g_cut(
             config.centroid,
