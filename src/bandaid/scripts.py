@@ -49,6 +49,8 @@ from .exceptions import (
 )
 from .image2sl_qt import generate_bayer_masks
 from .instruments import (
+    StarFlagInputs,
+    _combine_channel_flags,
     detect_instrument,
     resolve_config_instrument,
     star_flaggers_for,
@@ -2503,6 +2505,60 @@ def process_frame(
         pointing_offset=pointing_offset,
         elapsed_s=time.perf_counter() - started,
     )
+
+
+def reflag_stars(by_filter, prep):
+    """
+    Re-flag a frame's stars from the batch's star-flag builders.
+
+    Parameters
+    ----------
+    by_filter : dict of {str: astropy.table.Table}
+        The frame's per-channel tables, as `process_frame` returned them.
+        Modified in place when every builder has an answer.
+    prep : BatchPrep
+        The batch's prep, made with ``incremental_star_flags=True``.
+
+    Returns
+    -------
+    bool
+        True when no builder is still waiting for frames: each has answered
+        and its flags are in the tables, or the prep holds none. False when a
+        builder has no answer yet, in which case no table was changed.
+
+    Notes
+    -----
+    A builder is a ``star_flag_state`` entry with a ``reflag`` method. It is
+    given the frame's centroids, gate columns and Bayer masks, with
+    ``raw=None``. Its per-channel flags are combined with OR and ORed into the
+    flagger's column of every table, L4 included, so existing True flags stay
+    and a star flagged in one channel is flagged in all.
+    """
+    tr = by_filter["TR"]
+    channels = prep.bayer_masks
+    inputs = StarFlagInputs(
+        raw=None,
+        centroids=np.column_stack([tr["x"], tr["y"]]),
+        bayer_masks=channels,
+        peak_count={c: np.asarray(by_filter[c]["peak_count"]) for c in channels},
+        bkgd_count={c: np.asarray(by_filter[c]["bkgd_count"]) for c in channels},
+        metadata=prep.prep_metadata,
+    )
+    answers = {}
+    for name, flagger in _active_star_flaggers(prep.config, prep.config.instrument):
+        builder = prep.star_flag_state.get(name)
+        if not hasattr(builder, "reflag"):
+            continue
+        flags = builder.reflag(inputs)
+        if flags is None:
+            return False
+        answers[flagger.column] = _combine_channel_flags(
+            name, flags, len(inputs.centroids)
+        )
+    for column, flags in answers.items():
+        for table in by_filter.values():
+            table[column] = np.asarray(table[column], dtype=bool) | flags
+    return True
 
 
 def process_batch(

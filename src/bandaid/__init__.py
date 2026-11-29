@@ -104,6 +104,7 @@ from .scripts import (
     qa_record_error,
     qa_record_ok,
     qa_record_skipped,
+    reflag_stars,
     write_qa_manifest,
 )
 from .writers import (

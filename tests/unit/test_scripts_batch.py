@@ -15,6 +15,7 @@ from astropy.table import Table
 
 import bandaid
 from bandaid import scripts
+from bandaid.config import PhotometryConfig
 from bandaid.exceptions import (
     CentroidPlaneError,
     FrameError,
@@ -1839,9 +1840,19 @@ class TestReflagStars:
 
     @staticmethod
     def _prep(builder) -> scripts.BatchPrep:
-        """Return a prep whose state holds ``builder`` and the channel masks."""
+        """Return a prep whose toy flagger's state is ``builder``."""
+        register_star_flagger(
+            "toy_builder",
+            StarFlagger(
+                column="toy_flag", flag=lambda *_: {}, start=lambda _metadata: builder
+            ),
+            replace=True,
+        )
         return dataclasses.replace(
             _dummy_prep(),
+            config=PhotometryConfig(
+                instrument=make_profile(star_flaggers=("toy_builder",))
+            ),
             bayer_masks=dict.fromkeys(("TR", "TG", "TB")),
             star_flag_state={"toy_builder": builder},
         )
