@@ -2089,10 +2089,11 @@ class TestPrepareImageBranches:
         assert bayer_balance_mock.call_count == 1
 
 
-# The second of _SOURCE_POSITIONS, and the G pixel next to its R-pixel core in
-# RGGB, whose value the core-replaced frames overwrite.
-_REPLACED_STAR = 1
-_REPLACED_PIXEL = (160, 161)  # (y, x)
+# The last of _SOURCE_POSITIONS, off the frame's diagonal so that a swap of x and
+# y shows, and the G pixel next to its R-pixel core in RGGB,
+# whose value the core-replaced frames overwrite.
+_REPLACED_STAR = 4
+_REPLACED_PIXEL = (400, 201)  # (y, x)
 
 # Header-less keys the schema requires, so the tables can be written.
 _WRITABLE_METADATA = {
@@ -2102,6 +2103,41 @@ _WRITABLE_METADATA = {
     "exposure": 10.0,
     "tel_firmware": "7.32",
 }
+
+
+def _seestar_batch_prep(masks, star_flag_state=None):
+    """
+    Build the `BatchPrep` of the 480 x 480 Seestar frames of `seestar_raw_frame`.
+
+    Parameters
+    ----------
+    masks : dict
+        The frame's Bayer masks, from the fixture.
+    star_flag_state : dict, optional
+        The prep's ``star_flag_state``; empty by default.
+
+    Returns
+    -------
+    BatchPrep
+        A prep whose photometry coordinates are the `_SOURCE_POSITIONS`.
+    """
+    wcs = _make_tan_wcs(crval=_SYNTHETIC_FIELD_CENTER)
+    xs, ys = zip(*_SOURCE_POSITIONS, strict=True)
+    on_sky = wcs.pixel_to_world(np.array(xs, dtype=float), np.array(ys, dtype=float))
+    return BatchPrep(
+        radecs=_REF_RADECS,
+        photometry_coords=SkyCoord(on_sky.ra.degree, on_sky.dec.degree, unit="deg"),
+        cnn=None,
+        bayer_masks=masks,
+        center=_SYNTHETIC_FIELD_CENTER,
+        fov_rad=1.0,
+        shape=(480, 480),
+        config=PhotometryConfig(
+            instrument=load_instrument("Seestar50"),
+            centroid=CentroidConfig(model_faint_positions=False),
+        ),
+        star_flag_state={} if star_flag_state is None else star_flag_state,
+    )
 
 
 class TestProcessOneImage:
@@ -2631,26 +2667,9 @@ class TestProcessOneImage:
         star is kept.
         """
         path, masks = seestar_raw_frame(replaced=False)
-        wcs = _make_tan_wcs(crval=_SYNTHETIC_FIELD_CENTER)
-        xs, ys = zip(*_SOURCE_POSITIONS, strict=True)
-        on_sky = wcs.pixel_to_world(
-            np.array(xs, dtype=float), np.array(ys, dtype=float)
-        )
         static_map = np.zeros((480, 480), dtype=bool)
         static_map[_REPLACED_PIXEL] = True
-        prep = BatchPrep(
-            radecs=_REF_RADECS,
-            photometry_coords=SkyCoord(on_sky.ra.degree, on_sky.dec.degree, unit="deg"),
-            cnn=None,
-            bayer_masks=masks,
-            center=_SYNTHETIC_FIELD_CENTER,
-            fov_rad=1.0,
-            shape=(480, 480),
-            config=PhotometryConfig(
-                instrument=load_instrument("Seestar50"),
-                centroid=CentroidConfig(model_faint_positions=False),
-            ),
-        )
+        prep = _seestar_batch_prep(masks)
 
         for state, dropped in (
             ({}, False),
@@ -2683,24 +2702,7 @@ class TestProcessOneImage:
         """
         path, masks = seestar_raw_frame(replaced=False)
         raw = _load_frame(path).data
-        wcs = _make_tan_wcs(crval=_SYNTHETIC_FIELD_CENTER)
-        xs, ys = zip(*_SOURCE_POSITIONS, strict=True)
-        on_sky = wcs.pixel_to_world(
-            np.array(xs, dtype=float), np.array(ys, dtype=float)
-        )
-        prep = BatchPrep(
-            radecs=_REF_RADECS,
-            photometry_coords=SkyCoord(on_sky.ra.degree, on_sky.dec.degree, unit="deg"),
-            cnn=None,
-            bayer_masks=masks,
-            center=_SYNTHETIC_FIELD_CENTER,
-            fov_rad=1.0,
-            shape=(480, 480),
-            config=PhotometryConfig(
-                instrument=load_instrument("Seestar50"),
-                centroid=CentroidConfig(model_faint_positions=False),
-            ),
-        )
+        prep = _seestar_batch_prep(masks)
         builder = CORE_REPLACED.start(
             {"height": 480, "width": 480, "largest_usable_adu_value": 65535}
         )
@@ -2768,28 +2770,10 @@ class TestProcessOneImage:
         """
         path, masks = seestar_raw_frame(replaced=False)
         raw = _load_frame(path).data
-        wcs = _make_tan_wcs(crval=_SYNTHETIC_FIELD_CENTER)
-        xs, ys = zip(*_SOURCE_POSITIONS, strict=True)
-        on_sky = wcs.pixel_to_world(
-            np.array(xs, dtype=float), np.array(ys, dtype=float)
-        )
         builder = CORE_REPLACED.start(
             {"height": 480, "width": 480, "largest_usable_adu_value": 65535}
         )
-        prep = BatchPrep(
-            radecs=_REF_RADECS,
-            photometry_coords=SkyCoord(on_sky.ra.degree, on_sky.dec.degree, unit="deg"),
-            cnn=None,
-            bayer_masks=masks,
-            center=_SYNTHETIC_FIELD_CENTER,
-            fov_rad=1.0,
-            shape=(480, 480),
-            config=PhotometryConfig(
-                instrument=load_instrument("Seestar50"),
-                centroid=CentroidConfig(model_faint_positions=False),
-            ),
-            star_flag_state={"seestar_core_replaced": builder},
-        )
+        prep = _seestar_batch_prep(masks, {"seestar_core_replaced": builder})
         held = process_frame(path, prep, user_specific_metadata=_WRITABLE_METADATA)
         before = {name: table.copy() for name, table in held.by_filter.items()}
         for _ in range(11):

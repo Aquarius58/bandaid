@@ -1174,15 +1174,16 @@ def test_core_replaced_flagger_wraps_core_replaced_flags():
 
 def test_core_replaced_start_gives_a_builder_of_the_metadata_shape_and_ceiling():
     """`CORE_REPLACED.start` starts a `StaticMapBuilder` from the metadata."""
+    height, width = 48, 64
     builder = CORE_REPLACED.start(
         {
-            "height": SHAPE[0],
-            "width": SHAPE[1],
+            "height": height,
+            "width": width,
             "largest_usable_adu_value": SATURATED_ADU,
         }
     )
     assert isinstance(builder, StaticMapBuilder)
-    assert builder._shape == SHAPE  # noqa: SLF001
+    assert builder._shape == (height, width)  # noqa: SLF001
     assert builder._saturated_adu == SATURATED_ADU  # noqa: SLF001
     assert builder.static_map is None
 

@@ -358,7 +358,6 @@ class TestPrepareBatch:
         )
 
         assert prep.star_flag_state == {"toy": builder}
-        assert prep.star_flag_state["toy"] is builder
         assert seen == [prep_data.metadata]
 
     def test_start_is_not_called_by_default(self, mocker):
