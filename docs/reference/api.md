@@ -55,12 +55,13 @@ to one run, so make a new `prep` for the next. The Seestar's builder needs about
 16.5 MB, not 20 frames; how many frames build its list is in
 [Output files](outputs.md#seestar-core-replaced-stars).
 
-Until the list is built, the early frames are flagged without it. Keep those
-frames' `FrameResult` and path, and rewrite each one once `reflag_stars` returns
+Until the list is built, the early frames are flagged without it. Keep the
+`FrameResult` and path of each of those frames that was photometered (a skipped
+frame has no tables to re-flag), and rewrite each one once `reflag_stars` returns
 True for it: the question is settled for that frame, and its tables now carry
 the flags. A False means a builder is still waiting for frames and nothing was
-changed. A rewrite that leaves every star list empty raises
-`NoUsableStarsError`. `process_batch` does none of this: it neither holds nor
+changed. The QA record recomputed for a rewritten frame replaces its first one.
+A rewrite that leaves every star list empty raises `NoUsableStarsError`. `process_batch` does none of this: it neither holds nor
 rewrites frames, so it flags the early frames without the list.
 
 ```python
@@ -90,9 +91,13 @@ def rewrite_if_settled(path, result):
 settled = False
 for frame in frames:
     result = process_frame(frame, prep, user_specific_metadata=metadata)
+    if not result.ok:
+        continue  # skipped: no tables to write, hold or re-flag
     # ... write the frame's .star file to `path`, as without this path ...
     if not settled:
         held.append((path, result))
+        # The frame that builds the list already carries it, and is rewritten
+        # here once, unchanged.
         held = [h for h in held if not rewrite_if_settled(*h)]
         settled = not held
 
