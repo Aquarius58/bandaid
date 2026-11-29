@@ -41,11 +41,73 @@ leaves out a frame whose shape differs from the batch's, but unlike
 leave out a frame from another instrument, and reads the frames even when
 `instrument_star_flags` is off.
 
+A caller that photometers frames as they arrive, and cannot keep the first
+frames in memory, can have the flagger build its state one frame at a time
+instead. Pass `incremental_star_flags=True` to `prepare_batch` (not together
+with `state_frames`, which raises `ValueError`). Each flagger that has a
+`start` then keeps a builder in `prep.star_flag_state`, and every frame
+`process_frame` handles is counted by it; a builder belongs to one run, so
+make a new `prep` for the next. The Seestar's builder needs about 16.5 MB, not
+20 frames. Until its list is built, the early frames are flagged without it, so
+keep each written frame's `FrameResult` and path, and after each new frame try
+the oldest:
+
+```python
+held = []  # (path, FrameResult) of frames whose list may still change
+
+
+def rewrite_held():
+    for path, result in held:
+        reflag_stars(result.by_filter, prep)
+        try:
+            write_starlist_set(result.by_filter, path)
+        except NoUsableStarsError:
+            ...  # every list is now empty: remove the file, record a skip
+        else:
+            record = qa_record_ok(
+                path.name,
+                result.by_filter,
+                forced_targets=prep.forced_targets,
+                pointing_offset=result.pointing_offset,
+            )
+    held.clear()
+
+
+# after process_frame and write_starlist_set for each frame:
+held.append((path, result))
+if reflag_stars(held[0][1].by_filter, prep):
+    rewrite_held()
+
+# when the frames run out:
+finish_star_flags(prep)
+if held and reflag_stars(held[0][1].by_filter, prep):
+    rewrite_held()
+held.clear()  # no list was built: the frames stay as written
+```
+
+`reflag_stars` ORs the flags the finished list gives into the frame's tables,
+in place, so the frame's file and QA record must then be written again. It
+returns True when the question is settled for this frame and the caller can stop
+holding it: every builder has answered, including when the list is empty or
+switched off, and when `prep` has no builder at all. It returns False, and
+changes nothing, while a builder is still waiting for frames. For the Seestar
+the list is built from the first 20 frames that reach the flagger (see
+[Output files](outputs.md#seestar-core-replaced-stars)). `finish_star_flags`
+makes a builder that has seen 15 to 19 frames answer from them; one that has
+seen fewer logs a WARNING and stays open, so later frames still count. A
+rewrite that leaves every star list empty raises `NoUsableStarsError`.
+`process_batch` does none of this: it neither holds nor rewrites frames, so it
+flags the early frames without the list.
+
 ::: bandaid.photometer_frames
 
 ::: bandaid.prepare_batch
 
 ::: bandaid.process_batch
+
+::: bandaid.reflag_stars
+
+::: bandaid.finish_star_flags
 
 ::: bandaid.expand_frame_paths
 

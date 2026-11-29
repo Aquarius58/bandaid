@@ -106,6 +106,37 @@ counts the flagged stars per frame, and `--no-instrument-flags` switches the
 flag off. `core_replaced` is not a `.star` field; it is a column of the
 in-memory tables.
 
+A caller that photometers frames as they arrive can have bandaid build the
+static list one frame at a time instead, without holding 20 frames (see
+[API reference](api.md#running-a-batch)). The list then comes from the first 20
+frames that reach the flagger, not the first 20 files: a file skipped before
+photometry does not count. Each pixel's difference from the neighbour mean is
+compared with its value in the first of those frames, and the pixel is on the
+list if at most a quarter of the frames (5 of 20, 3 of 15) differ from it by
+more than 7.5 ADU or 0.375 % of the sky, whichever is larger (taking the smaller
+of the first and current frame's sky of the pixel's Bayer phase, or, after
+scaling the frame to the first frame's sky, the first frame's). A pixel at or
+next to one at `largest_usable_adu_value` in more than a quarter of the frames
+is left out. The list is built at the 20th frame; the frames before it are
+flagged without it until the caller rewrites them. If the batch ends with 15 to
+19 frames, finishing the batch builds the list from them; with fewer than 15
+there is no list, and a WARNING says so (the desktop run's line stays INFO). The
+same diagonal-neighbour check applies. The list can differ from the desktop's
+by a few pixels: on six real batches it had 2544 pixels where the desktop's
+has 2551, 2534 where 2531, 3087 where 3087, 3550 where 3647 and 8661 where
+8660, and the batch whose desktop list is switched off was switched off here
+too.
+
+A first frame several times darker than the frames after it can make this list
+switch itself off. A unit that leaves no pedestal in its data, with a first
+frame of 100 ADU sky, is affected from a fivefold rise in sky: chance pixels
+then pass the sky-scaled test in both the axis and the diagonal-neighbour
+counts, the diagonal check fails, and the whole list is discarded with the
+WARNING. No star is flagged wrongly; the stars the list would have caught keep
+the flags they had. The largest rise over 20 consecutive frames in five real
+runs was 1.43 times, so a first frame that is not unusually dark is not affected;
+the desktop's list is kept in the same case.
+
 ## `qa_manifest.csv`
 
 One row per input frame, including skipped and failed frames (most diagnostics blank).
