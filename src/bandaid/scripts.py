@@ -829,9 +829,9 @@ def _active_star_flaggers(config, instrument):
     return star_flaggers_for(instrument)
 
 
-def _batch_star_flaggers(config, instrument):
+def _batch_star_flaggers(config, instrument, state_frames, incremental_star_flags):
     """
-    Resolve the batch's active star flaggers and log them once.
+    Check the star-flag arguments, resolve the active flaggers and log them once.
 
     Parameters
     ----------
@@ -839,11 +839,20 @@ def _batch_star_flaggers(config, instrument):
         The run's configuration.
     instrument : InstrumentProfile
         The batch's resolved instrument.
+    state_frames : collections.abc.Sequence of numpy.ndarray
+        The caller's ``state_frames``.
+    incremental_star_flags : bool
+        The caller's ``incremental_star_flags``.
 
     Returns
     -------
     tuple of (str, StarFlagger)
         As from `_active_star_flaggers`.
+
+    Raises
+    ------
+    ValueError
+        If ``state_frames`` is not empty and ``incremental_star_flags`` is true.
 
     Notes
     -----
@@ -851,6 +860,9 @@ def _batch_star_flaggers(config, instrument):
     from the bundled Seestar50 one for another camera. `_active_star_flaggers`
     raises `ValueError` for an unknown name when the switch is on.
     """
+    if incremental_star_flags and len(state_frames):
+        msg = "state_frames cannot be combined with incremental_star_flags"
+        raise ValueError(msg)
     flaggers = _active_star_flaggers(config, instrument)
     if flaggers:
         logger.info(
@@ -922,7 +934,7 @@ def _star_flag_state(flaggers, state_frames, shape, metadata):
     return state
 
 
-def _start_star_flag_builders(flaggers, state_frames, metadata):
+def _start_star_flag_builders(flaggers, metadata):
     """
     Start each star flagger's incremental builder.
 
@@ -930,8 +942,6 @@ def _start_star_flag_builders(flaggers, state_frames, metadata):
     ----------
     flaggers : tuple of (str, StarFlagger)
         The batch's active flaggers, from `_active_star_flaggers`.
-    state_frames : collections.abc.Sequence of numpy.ndarray
-        The caller's ``state_frames``, which must be empty.
     metadata : collections.abc.Mapping
         The prep frame's metadata with the user's overrides applied, handed to
         each ``start``.
@@ -944,15 +954,10 @@ def _start_star_flag_builders(flaggers, state_frames, metadata):
 
     Raises
     ------
-    ValueError
-        If ``state_frames`` is not empty.
     BatchPrepError
         If a flagger's ``start`` raises; the message names the flagger and
         the original is chained as ``__cause__``.
     """
-    if len(state_frames):
-        msg = "state_frames cannot be combined with incremental_star_flags"
-        raise ValueError(msg)
     builders = {}
     for name, flagger in flaggers:
         if flagger.start is None:
@@ -1241,7 +1246,9 @@ def prepare_batch(
     # Resolve the flagger names now, so a typo in star_flaggers fails the
     # batch before any frame is walked, even for a caller passing no state
     # frames.
-    flaggers = _batch_star_flaggers(config, instrument)
+    flaggers = _batch_star_flaggers(
+        config, instrument, state_frames, incremental_star_flags
+    )
 
     # A local-time instrument needs the observer's zone for every frame, so a
     # missing or unknown one fails the batch before any frame is walked rather
@@ -1438,7 +1445,7 @@ def prepare_batch(
         prep_file=prep_file,
         prep_metadata=prep_metadata,
         star_flag_state=(
-            _start_star_flag_builders(flaggers, state_frames, prep_metadata)
+            _start_star_flag_builders(flaggers, prep_metadata)
             if incremental_star_flags
             else _star_flag_state(
                 flaggers,
