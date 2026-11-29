@@ -122,20 +122,24 @@ flagged without it until the caller rewrites them. If the batch ends with 15 to
 19 frames, finishing the batch builds the list from them; with fewer than 15
 there is no list, and a WARNING says so (the desktop run's line stays INFO). The
 same diagonal-neighbour check applies. The list can differ from the desktop's
-by a few pixels: on six real batches it had 2544 pixels where the desktop's
+by up to about 3 %: on six real batches it had 2544 pixels where the desktop's
 has 2551, 2534 where 2531, 3087 where 3087, 3550 where 3647 and 8661 where
 8660, and the batch whose desktop list is switched off was switched off here
 too.
 
 A first frame several times darker than the frames after it can make this list
 switch itself off. A unit that leaves no pedestal in its data, with a first
-frame of 100 ADU sky, is affected from a fivefold rise in sky: chance pixels
+frame of 100 ADU sky, is affected, in simulation, from a fivefold rise in sky over the first frame: chance pixels
 then pass the sky-scaled test in both the axis and the diagonal-neighbour
 counts, the diagonal check fails, and the whole list is discarded with the
 WARNING. No star is flagged wrongly; the stars the list would have caught keep
-the flags they had. The largest rise over 20 consecutive frames in five real
-runs was 1.43 times, so a first frame that is not unusually dark is not affected;
-the desktop's list is kept in the same case.
+the flags they had. A first frame of 25 ADU sky fails in the same
+simulation from a 1.25-fold rise, while with a 450 ADU pedestal in the data it
+never fails up to a 25-fold rise. The largest rise over 20 consecutive
+frames in five real runs was 1.43 times (T CrB, whose sky never falls below 325
+ADU), so under a very dark sky an ordinary change in sky can be enough, while a
+first frame that is not unusually dark is not affected; the desktop's list is
+kept in the same case.
 
 ## `qa_manifest.csv`
 
