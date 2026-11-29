@@ -1310,18 +1310,18 @@ def test_builder_scales_by_the_pixels_own_phase_sky(dark_frame, kept):
 
 @pytest.mark.parametrize(
     ("skies", "residuals", "kept"),
-    [((2000, 4000), (200, 245), False), ((4000, 2000), (201, 123), True)],
+    [((2000, 4000), (135, 180), False), ((4000, 2000), (201, 123), True)],
 )
 def test_builder_tolerances_on_a_changed_sky(skies, residuals, kept):
     """
     The as-read tolerance follows the smaller sky, the scaled one the first.
 
-    Sky rising from 2000 to 4000 ADU: a residual 45 ADU off its first value is
-    outside the as-read tolerance of 30 (it would be inside 60, taken from the
-    current sky), and far off once scaled. Sky falling from 4000 to 2000: a
-    residual 45 ADU off its first value once scaled is inside the scaled
-    tolerance of 60 (it would be outside 30, taken from the smaller sky), and
-    far off as read. A constant 300 ADU pixel is mapped in both.
+    Sky rising from 2000 to 4000 ADU: a residual 45 ADU off its first value,
+    as read and once scaled alike, is outside both tolerances of 30 (it would
+    be inside 60, taken from the current or the larger sky). Sky falling from
+    4000 to 2000: a residual 45 ADU off its first value once scaled is inside
+    the scaled tolerance of 60 (it would be outside 30, taken from the smaller
+    sky), and far off as read. A constant 300 ADU pixel is mapped in both.
     """
     control = STATIC_PIXELS["large_offset"]
     x, y = STATIC_PIXELS["wide"]
