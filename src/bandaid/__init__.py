@@ -97,6 +97,7 @@ from .scripts import (
     FrameOutcome,
     FrameResult,
     expand_frame_paths,
+    finish_star_flags,
     photometer_frames,
     prepare_batch,
     process_batch,

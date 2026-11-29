@@ -2561,6 +2561,27 @@ def reflag_stars(by_filter, prep):
     return True
 
 
+def finish_star_flags(prep):
+    """
+    Tell the batch's star-flag builders that no more frames are coming.
+
+    Parameters
+    ----------
+    prep : BatchPrep
+        The batch's prep, made with ``incremental_star_flags=True``.
+
+    Notes
+    -----
+    Calls ``finish`` on each ``star_flag_state`` entry that has one, so a
+    builder that has not yet answered answers from the frames it has seen, or
+    logs why it cannot. Call `reflag_stars` again afterwards for frames still
+    held.
+    """
+    for builder in prep.star_flag_state.values():
+        if hasattr(builder, "finish"):
+            builder.finish()
+
+
 def process_batch(
     files,
     prep,
