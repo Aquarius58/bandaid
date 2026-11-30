@@ -2105,22 +2105,8 @@ _WRITABLE_METADATA = {
 }
 
 
-def _seestar_batch_prep(masks, star_flag_state=None):
-    """
-    Build the `BatchPrep` of the 480 x 480 Seestar frames of `seestar_raw_frame`.
-
-    Parameters
-    ----------
-    masks : dict
-        The frame's Bayer masks, from the fixture.
-    star_flag_state : dict, optional
-        The prep's ``star_flag_state``; empty by default.
-
-    Returns
-    -------
-    BatchPrep
-        A prep whose photometry coordinates are the `_SOURCE_POSITIONS`.
-    """
+def _seestar_batch_prep(masks, star_flag_state):
+    """Build a Seestar50 `BatchPrep` photometering the `_SOURCE_POSITIONS`."""
     wcs = _make_tan_wcs(crval=_SYNTHETIC_FIELD_CENTER)
     xs, ys = zip(*_SOURCE_POSITIONS, strict=True)
     on_sky = wcs.pixel_to_world(np.array(xs, dtype=float), np.array(ys, dtype=float))
@@ -2136,7 +2122,7 @@ def _seestar_batch_prep(masks, star_flag_state=None):
             instrument=load_instrument("Seestar50"),
             centroid=CentroidConfig(model_faint_positions=False),
         ),
-        star_flag_state={} if star_flag_state is None else star_flag_state,
+        star_flag_state=star_flag_state,
     )
 
 
@@ -2669,7 +2655,7 @@ class TestProcessOneImage:
         path, masks = seestar_raw_frame(replaced=False)
         static_map = np.zeros((480, 480), dtype=bool)
         static_map[_REPLACED_PIXEL] = True
-        prep = _seestar_batch_prep(masks)
+        prep = _seestar_batch_prep(masks, {})
 
         for state, dropped in (
             ({}, False),
@@ -2702,13 +2688,10 @@ class TestProcessOneImage:
         """
         path, masks = seestar_raw_frame(replaced=False)
         raw = _load_frame(path).data
-        prep = _seestar_batch_prep(masks)
         builder = CORE_REPLACED.start(
             {"height": 480, "width": 480, "largest_usable_adu_value": 65535}
         )
-        prep = dataclasses.replace(
-            prep, star_flag_state={"seestar_core_replaced": builder}
-        )
+        prep = _seestar_batch_prep(masks, {"seestar_core_replaced": builder})
 
         held = process_frame(path, prep, user_specific_metadata=_WRITABLE_METADATA)
 

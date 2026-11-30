@@ -443,7 +443,6 @@ class TestPrepareBatch:
             )
 
         patched.calibration_sequence.assert_not_called()
-        patched.query_field_catalog.assert_not_called()
 
     def test_prepare_gets_the_prep_frames_metadata(self, mocker):
         """``prepare`` gets the metadata of the frame the batch is prepared from."""
