@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     map from frames given one at a time, holding about 16.5 MB instead of 20
     frames, and `core_replaced_static_flags` flags a frame's stars on a static
     map without its raw frame (#184).
+- `prepare_batch(..., incremental_star_flags=True)` starts each star flagger's
+    per-batch builder (new `StarFlagger.start`) so the Seestar static list is
+    built as frames arrive, and `reflag_stars` and `finish_star_flags` apply it
+    to the frames photometered before it existed (#184).
 - `prepare_batch` takes `user_specific_metadata` and, before the Gaia query,
     stops with a `FrameMetadataError` naming any output-schema key (`observer`,
     `site_elev`, ...) that is missing or null on the prep frame, instead of
