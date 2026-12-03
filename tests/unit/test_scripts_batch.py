@@ -1221,6 +1221,10 @@ class TestProcessBatchToDisk:
         assert len(rows) == len(by_file) == len(inputs)
         assert by_file["rejected.fits"]["status"] == "skipped: StarListValidationError"
         assert by_file["good.fits"]["status"] == "ok"
+        # The skipped row keeps the diagnostics the frame produced: both
+        # frames had the same tables, so every other column matches.
+        good, rejected = by_file["good.fits"], by_file["rejected.fits"]
+        assert {key for key in good if good[key] != rejected[key]} == {"file", "status"}
 
     def test_writer_non_frame_error_still_propagates(
         self, patched_process_one_image, tmp_path, by_filter
