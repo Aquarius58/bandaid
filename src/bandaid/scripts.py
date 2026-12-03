@@ -2399,9 +2399,9 @@ def process_frame(
     The frame is checked against the batch (`check_frame_consistency`),
     aligned and photometered (`process_one_image`), and reported ``skipped``
     for `NoUsableStarsError` when no star survives the quality cuts in any
-    filter. The default writer can still raise `StarListValidationError`
-    afterwards; a custom ``write_frame`` may raise any `FrameError`. A frame
-    skipped for having no usable star keeps the diagnostics it produced.
+    filter, keeping the diagnostics it computed. The default writer can still
+    raise `StarListValidationError` afterwards; a custom ``write_frame`` may
+    raise any `FrameError`.
 
     A ``skipped`` or ``error`` result keeps its error and traceback, but the
     traceback's frames are cleared and the loaded frame is dropped, so holding
@@ -2470,7 +2470,6 @@ def process_frame(
         )
         skipped = qa_record_skipped(name, exc, pointing_offset=pointing_offset)
         if qa is not None:
-            # Skipped after qa_record_ok ran: keep its diagnostics.
             skipped = {**qa, "status": skipped["status"]}
         return FrameResult(
             file=name,
@@ -2742,7 +2741,10 @@ def process_batch(
                 except FrameError as exc:
                     _warn_frame_skip(file, exc)
                     # The frame was photometered: keep its diagnostics.
-                    record = {**record, "status": f"skipped: {type(exc).__name__}"}
+                    record = {
+                        **record,
+                        "status": qa_record_skipped(file, exc)["status"],
+                    }
             else:
                 results[file] = result.by_filter
         manifest_records.append(record)

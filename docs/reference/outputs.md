@@ -145,7 +145,7 @@ kept in the same case.
 
 One row per input frame, including skipped and failed frames. Most diagnostics
 are blank for a frame skipped or failed before it was measured; a frame skipped
-after that (no usable star, or a star list the writer rejects) keeps them.
+after that keeps them.
 Columns are `QA_MANIFEST_COLUMNS`, in this order.
 
 | Column                | Meaning                                                                                                                                                                                                                                                                                        |
