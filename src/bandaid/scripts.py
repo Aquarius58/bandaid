@@ -2399,8 +2399,9 @@ def process_frame(
     The frame is checked against the batch (`check_frame_consistency`),
     aligned and photometered (`process_one_image`), and reported ``skipped``
     for `NoUsableStarsError` when no star survives the quality cuts in any
-    filter. The default writer can still raise `StarListValidationError`
-    afterwards; a custom ``write_frame`` may raise any `FrameError`.
+    filter, keeping the diagnostics it computed. The default writer can still
+    raise `StarListValidationError` afterwards; a custom ``write_frame`` may
+    raise any `FrameError`.
 
     A ``skipped`` or ``error`` result keeps its error and traceback, but the
     traceback's frames are cleared and the loaded frame is dropped, so holding
@@ -2410,6 +2411,7 @@ def process_frame(
     name = str(file) if label is None else str(label)
     # Stays None for a frame that fails before its pointing offset is known.
     pointing_offset = None
+    qa = None
     try:
         if frame is None:
             frame = _load_frame(file)
@@ -2466,13 +2468,16 @@ def process_frame(
         pointing_offset = _float_or_none(
             getattr(exc, "pointing_offset", pointing_offset)
         )
+        skipped = qa_record_skipped(name, exc, pointing_offset=pointing_offset)
+        if qa is not None:
+            skipped = {**qa, "status": skipped["status"]}
         return FrameResult(
             file=name,
             outcome=FrameOutcome.SKIPPED,
             by_filter={},
             dropped_filters=(),
             error=exc,
-            qa=qa_record_skipped(name, exc, pointing_offset=pointing_offset),
+            qa=skipped,
             pointing_offset=pointing_offset,
             elapsed_s=time.perf_counter() - started,
         )
@@ -2735,9 +2740,11 @@ def process_batch(
                     logger.debug("%s: wrote %s", file, results[file])
                 except FrameError as exc:
                     _warn_frame_skip(file, exc)
-                    record = qa_record_skipped(
-                        file, exc, pointing_offset=result.pointing_offset
-                    )
+                    # The frame was photometered: keep its diagnostics.
+                    record = {
+                        **record,
+                        "status": qa_record_skipped(file, exc)["status"],
+                    }
             else:
                 results[file] = result.by_filter
         manifest_records.append(record)
