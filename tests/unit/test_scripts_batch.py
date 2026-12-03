@@ -1374,15 +1374,14 @@ class TestProcessFrame:
 
         assert result.qa["n_core_replaced"] is None
 
-    def test_every_star_core_replaced_skips_the_frame_with_a_blank_count(
+    def test_every_star_core_replaced_skips_the_frame_and_keeps_the_count(
         self, patched_process_one_image, by_filter
     ):
         """
-        A frame whose every star is flagged is skipped; its row has no counts.
+        A frame whose every star is flagged is skipped; its row keeps the count.
 
         The frame raises `NoUsableStarsError` after `qa_record_ok` has run, and
-        the row is rebuilt by `qa_record_skipped`, so ``n_core_replaced`` is
-        blank like every other stage count.
+        the skipped row keeps what it computed, including ``n_core_replaced``.
         """
         tables = by_filter()
         for table in tables.values():
@@ -1395,7 +1394,7 @@ class TestProcessFrame:
         assert result.outcome is FrameOutcome.SKIPPED
         assert isinstance(result.error, NoUsableStarsError)
         assert result.qa["status"] == "skipped: NoUsableStarsError"
-        assert result.qa["n_core_replaced"] is None
+        assert result.qa["n_core_replaced"] == len(table)
 
     def test_skipped_and_error_records_carry_core_replaced(self):
         """The skip and error QA rows have a blank ``n_core_replaced``."""
@@ -1621,6 +1620,26 @@ class TestProcessFrame:
         assert isinstance(result.error, NoUsableStarsError)
         assert result.by_filter == {}
         assert result.qa["status"] == "skipped: NoUsableStarsError"
+
+    def test_starless_frame_keeps_the_diagnostics_it_computed(
+        self, patched_process_one_image, by_filter
+    ):
+        """A starless frame's QA row is `qa_record_ok`'s, with the skip status."""
+        tables = by_filter()
+        for table in tables.values():
+            table["tot_count"] = [-1.0, 0.0]
+        patched_process_one_image(tables)
+        prep = _dummy_prep()
+
+        result = process_frame("a.fits", prep, user_specific_metadata={})
+
+        expected = scripts.qa_record_ok(
+            "a.fits",
+            tables,
+            forced_targets=prep.forced_targets,
+            pointing_offset=result.pointing_offset,
+        )
+        assert result.qa == {**expected, "status": "skipped: NoUsableStarsError"}
 
     def test_starless_frame_logs_its_stages_before_the_skip(
         self, patched_process_one_image, by_filter, caplog
