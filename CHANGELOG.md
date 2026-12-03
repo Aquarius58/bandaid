@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The QA manifest row of a frame skipped for `NoUsableStarsError` now keeps the
-    frame's diagnostics (FWHM, sky, solve and centroid-model columns) instead
-    of blanks (#160).
+- The QA manifest row of a frame skipped after it was measured (no star
+    survives the quality cuts, or the writer rejects its star list) now keeps
+    the frame's diagnostics instead of blanks (#160).
 - photutils 3.1.1 is now the minimum version. 3.1 is the first release with
     the compiled sigma-clipped `ApertureStats` (about 26 % less time per frame,
     output differs only at the last bit) and 3.1.1 the first available on

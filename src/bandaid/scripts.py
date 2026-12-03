@@ -2741,9 +2741,8 @@ def process_batch(
                     logger.debug("%s: wrote %s", file, results[file])
                 except FrameError as exc:
                     _warn_frame_skip(file, exc)
-                    record = qa_record_skipped(
-                        file, exc, pointing_offset=result.pointing_offset
-                    )
+                    # The frame was photometered: keep its diagnostics.
+                    record = {**record, "status": f"skipped: {type(exc).__name__}"}
             else:
                 results[file] = result.by_filter
         manifest_records.append(record)
