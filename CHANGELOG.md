@@ -420,6 +420,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The GAVO fallback now answers on dense fields. GAVO stopped the cone search
+    at about 21 s there, so a run failed whenever the VizieR servers were also
+    down or slow. The query now also bounds the cone with a polygon, which GAVO
+    answers in a few seconds, and GAVO is asked up to three times because the
+    first try at a new dense field can still fail. The stars returned are
+    unchanged (#203).
 - A frame whose fitted FWHM exceeds `fwhm_cutout_half` is skipped with
     `PSFFitError` instead of sizing every aperture in FWHM to hundreds of
     pixels and exhausting memory; on the first frame of a batch it is a fatal

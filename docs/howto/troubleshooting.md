@@ -97,7 +97,8 @@ passed-over frames still appear in the manifest as `skipped:` rows. Causes:
     at ..."). bandaid tries CDS VizieR, then the IDIA and CfA mirrors, then the
     GAVO Heidelberg TAP service, giving each 10 s to connect and 60 s to start
     answering; GAVO itself stops a query that takes more than about 20 s and
-    reports that as an error. A warning is logged as each server is skipped (a
+    reports that as an error, so it is asked up to three times, since a repeat
+    often answers. A warning is logged as each server is skipped (a
     timeout, a failure status, or the server's own error text). In the browser
     each server instead gets one 70 s limit for the whole request
     (`TimeoutError` past it), and a refused connection, a missing CORS header
