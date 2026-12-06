@@ -367,6 +367,21 @@ _LOCAL = {"obs_time_zone": "local"}
 class TestMetadataFromHeaderObsTime:
     """``metadata_from_header`` turns the header time into the UTC exposure start."""
 
+    def test_s50_pro_uses_date_obs_as_exposure_start(self):
+        """The S50 Pro profile takes its exposure start from DATE-OBS."""
+        header = {
+            "CREATOR": "ZWO Seestar S50 Pro",
+            "DATE-OBS": "2024-01-01T00:00:00.123456",
+            "DATE-EXP": "2024-01-01T00:00:12.912345",
+            "EXPTIME": 10.0,
+            "NAXIS1": 2160,
+            "NAXIS2": 3840,
+        }
+        metadata = metadata_from_header(header)
+        assert metadata["obs_time"] == header["DATE-OBS"]
+        assert metadata["exposure"] == header["EXPTIME"]
+        assert metadata["stack"] == 1
+
     @staticmethod
     def _metadata(
         date_obs, *, time_zone=None, stack=None, **profile_fields: object
