@@ -18,10 +18,12 @@ inspected via the mock's ``call_args`` rather than any side-effect state.
 import json
 import logging
 import math
+import re
 import warnings
 from contextlib import nullcontext
 from functools import partial
 from types import SimpleNamespace
+from unittest.mock import call
 
 import astropy.units as u
 import numpy as np
@@ -178,6 +180,8 @@ ALL_SERVERS_TRIED = (
     "tried vizier.cds.unistra.fr, vizier.idia.ac.za, vizier.cfa.harvard.edu, "
     "dc.g-vo.org;"
 )
+# How many times GAVO is asked before its failure is final.
+GAVO_TRIES = 3
 # Arbitrary row limit used to assert it is forwarded to Vizier unchanged.
 ROW_LIMIT_PROBE = 1234
 # Floor (deg) the proper-motion shift must exceed; nine years of ~10 mas/yr is
@@ -601,27 +605,42 @@ class TestServerFallback:
             center, 0.2, limit=ROW_LIMIT_PROBE, mag_limit=mag_limit
         )
 
+        fake_gavo.assert_called_once()
+        args, kwargs = fake_gavo.call_args
+        assert args == ("POST", GAVO_TAP_SYNC_URL)
+        assert kwargs["timeout"] == SERVER_TIMEOUT
+        data = dict(kwargs["data"])
+        query = data.pop("QUERY")
         # GAVO otherwise caps the answer at its own 20000-row default, so a
         # truncated dense field would slip past the row-limit check: MAXREC.
-        fake_gavo.assert_called_once_with(
-            "POST",
-            GAVO_TAP_SYNC_URL,
-            data={
-                "REQUEST": "doQuery",
-                "LANG": "ADQL",
-                "FORMAT": "votable",
-                "MAXREC": ROW_LIMIT_PROBE,
-                "QUERY": (
-                    f'SELECT TOP {ROW_LIMIT_PROBE} phot_g_mean_mag AS "Gmag", '  # noqa: S608
-                    'ra AS "RA_ICRS", dec AS "DE_ICRS", '
-                    'pmra AS "pmRA", pmdec AS "pmDE" FROM gaia.dr3lite '
-                    "WHERE DISTANCE(POINT('ICRS', ra, dec), "
-                    "POINT('ICRS', 239.9, 25.9)) <= 0.1"
-                    f"{mag_cut} ORDER BY phot_g_mean_mag"
-                ),
-            },
-            timeout=SERVER_TIMEOUT,
+        assert data == {
+            "REQUEST": "doQuery",
+            "LANG": "ADQL",
+            "FORMAT": "votable",
+            "MAXREC": ROW_LIMIT_PROBE,
+        }
+        assert "POLYGON" in query
+        polygon = re.search(r"POLYGON\('ICRS', ([^)]*)\)", query).group(1)
+        assert query.replace(polygon, "") == (
+            f'SELECT TOP {ROW_LIMIT_PROBE} phot_g_mean_mag AS "Gmag", '  # noqa: S608
+            'ra AS "RA_ICRS", dec AS "DE_ICRS", '
+            'pmra AS "pmRA", pmdec AS "pmDE" FROM gaia.dr3lite '
+            "WHERE 1=CONTAINS(POINT('ICRS', ra, dec), POLYGON('ICRS', )) "
+            "AND DISTANCE(POINT('ICRS', ra, dec), "
+            "POINT('ICRS', 239.9, 25.9)) <= 0.1"
+            f"{mag_cut} ORDER BY phot_g_mean_mag"
         )
+        # The polygon is regular, so each side is nearest the center at its
+        # midpoint: it holds the whole 0.1 degree circle and little else, and
+        # the circle test alone decides which stars come back.
+        ra, dec = np.array(polygon.split(", "), dtype=float).reshape(-1, 2).T
+        corners = SkyCoord(ra * u.deg, dec * u.deg)
+        following = np.roll(corners, -1)
+        midpoints = corners.directional_offset_by(
+            corners.position_angle(following), corners.separation(following) / 2
+        )
+        assert (midpoints.separation(center).deg > 0.1).all()  # noqa: PLR2004
+        assert (corners.separation(center).deg < 0.105).all()  # noqa: PLR2004
         # Gmag is float32 in GAVO's answer.
         np.testing.assert_allclose(mags, GAVO_GMAG, rtol=1e-6)
         np.testing.assert_array_equal(radecs, np.column_stack([GAVO_RA, GAVO_DEC]))
@@ -661,6 +680,21 @@ class TestServerFallback:
         fake_gavo.assert_called_once()
         _gavo_cache_removal().assert_not_called()
 
+    def test_gavo_tap_is_asked_again_after_a_failure(
+        self, fake_vizier, fake_gavo, center, votable_response
+    ):
+        """GAVO can stop a dense field's first query and answer a repeat."""
+        fake_vizier.return_value.query_region_async.side_effect = TimeoutError
+        fake_gavo.side_effect = [
+            votable_response(TAP_ERROR_VOTABLE, status_code=500),
+            votable_response(GAVO_VOTABLE),
+        ]
+
+        _, mags = cached_gaia_radecs(center, 0.2)
+
+        np.testing.assert_allclose(mags, GAVO_GMAG, rtol=1e-6)
+        assert fake_gavo.call_count == 2  # noqa: PLR2004
+
     @pytest.mark.parametrize(
         ("answer", "status_code", "error_text"),
         [
@@ -682,9 +716,11 @@ class TestServerFallback:
         status_code,
         error_text,
     ):
-        """A GAVO error is the final failure, and its answer leaves the cache."""
+        """GAVO failing every try is final, and no failed answer stays cached."""
         fake_vizier.return_value.query_region_async.side_effect = TimeoutError
-        fake_gavo.side_effect = [votable_response(answer, status_code=status_code)]
+        fake_gavo.side_effect = [
+            votable_response(answer, status_code=status_code) for _ in range(GAVO_TRIES)
+        ]
 
         with pytest.raises(GaiaQueryError) as excinfo:
             cached_gaia_radecs(center, 0.2)
@@ -693,7 +729,7 @@ class TestServerFallback:
         assert ALL_SERVERS_TRIED in message
         assert f"last error: GaiaQueryError: {GAVO_TAP_SERVER}" in message
         assert error_text in message
-        _gavo_cache_removal().assert_called_once_with(tmp_path)
+        assert _gavo_cache_removal().call_args_list == [call(tmp_path)] * GAVO_TRIES
 
     def test_all_servers_failing_raises_with_last_cause(
         self, fake_vizier, fake_gavo, center, votable_response
@@ -710,12 +746,16 @@ class TestServerFallback:
             TimeoutError("connect timed out"),
             votable_response(OUTAGE_VOTABLE),
         ]
-        fake_gavo.side_effect = [votable_response(TAP_ERROR_VOTABLE, status_code=500)]
+        fake_gavo.side_effect = [
+            votable_response(TAP_ERROR_VOTABLE, status_code=500)
+            for _ in range(GAVO_TRIES)
+        ]
 
         with pytest.raises(GaiaQueryError) as excinfo:
             cached_gaia_radecs(center, 0.2)
 
         assert _servers_tried(fake_vizier) == SERVER_ORDER
+        assert fake_gavo.call_count == GAVO_TRIES
         message = str(excinfo.value)
         assert ALL_SERVERS_TRIED in message
         assert f"last error: GaiaQueryError: {GAVO_TAP_SERVER}" in message
@@ -742,7 +782,9 @@ class TestServerFallback:
         fake_vizier.return_value.query_region_async.side_effect = [
             JsGenericError(BROWSER_ERROR_JSON, js_error) for _ in SERVER_ORDER
         ]
-        fake_gavo.side_effect = [JsGenericError(BROWSER_ERROR_JSON, js_error)]
+        fake_gavo.side_effect = [
+            JsGenericError(BROWSER_ERROR_JSON, js_error) for _ in range(GAVO_TRIES)
+        ]
 
         with (
             caplog.at_level(logging.WARNING, logger="bandaid.catalog"),
@@ -755,8 +797,8 @@ class TestServerFallback:
         assert message.endswith(f"last error: {expected}")
         assert "at Module" not in message
         warnings_logged = [r.getMessage() for r in caplog.records]
-        # One warning per VizieR server, then one for GAVO.
-        assert len(warnings_logged) == len(SERVER_ORDER) + 1
+        # One warning per VizieR server, then one for each try at GAVO.
+        assert len(warnings_logged) == len(SERVER_ORDER) + GAVO_TRIES
         for logged in warnings_logged:
             assert logged.endswith(f"failed, skipping it: {expected}")
             assert "at Module" not in logged
