@@ -9,7 +9,7 @@
     "header_match": [{"keyword": "CREATOR", "pattern": "ZWO Seestar S50 Pro"}],
     "header_map": {
         "_scope": "Draft for 2160 x 3840 unstacked telephoto FITS at camera gain 200 with the IR-cut filter. Confirm wide-angle discrimination before release.",
-        "_timing": "DATE-OBS marks exposure start. DATE-EXP is unused. UTC is inferred from the offset between the FITS timestamp and the local filename.",
+        "_timing": "DATE-OBS marks exposure start. Derive the midpoint and end by adding half or all of EXPTIME. DATE-EXP is unreliable: in 585 nominally 10 s NGC 7331 frames, it was a median 12.78 s after DATE-OBS. UTC is inferred from the offset between the FITS timestamp and the local filename.",
         "_pointing": "FK5 equinox of date follows the original S50 convention. The S50 Pro sample headers lack RADESYS and EQUINOX.",
         "_bayer": "GRBG comes from the header. Check top-down row order and zero offsets against a controlled image.",
         "_geometry": "The median WCS scale was 2.24582 arcsec/pixel in the NGC 7331 series. The field radius is the half diagonal at the rounded WCS scale.",

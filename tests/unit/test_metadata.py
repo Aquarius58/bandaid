@@ -368,7 +368,7 @@ class TestMetadataFromHeaderObsTime:
     """``metadata_from_header`` turns the header time into the UTC exposure start."""
 
     def test_s50_pro_uses_date_obs_as_exposure_start(self):
-        """The S50 Pro profile takes its exposure start from DATE-OBS."""
+        """The S50 Pro uses DATE-OBS and EXPTIME despite a conflicting DATE-EXP."""
         header = {
             "CREATOR": "ZWO Seestar S50 Pro",
             "DATE-OBS": "2024-01-01T00:00:00.123456",
