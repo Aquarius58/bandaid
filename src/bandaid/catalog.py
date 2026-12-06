@@ -87,11 +87,8 @@ VIZIER_SERVERS = (
 GAVO_TAP_SYNC_URL = "https://dc.g-vo.org/tap/sync"
 GAVO_GAIA_TABLE = "gaia.dr3lite"
 GAVO_TAP_SERVER = "dc.g-vo.org"
-# Times GAVO is asked before its failure is final, and the number of sides of
-# the polygon its query draws around the search circle. GAVO stops a query at
-# about 21 s. On dense fields (85,000 to 235,000 stars to G 18 in a 1.14 degree
-# circle, 2026-12-05) the circle search alone never finished in that time; with
-# the polygon it took 3 to 16 s, though the first try at a field often failed.
+# GAVO stops a query at about 21 s. On dense fields only a polygon around the
+# circle answered in time (3 to 16 s, 2026-12-05), and the first try often failed.
 GAVO_TRIES = 3
 GAVO_POLYGON_SIDES = 24
 # Seconds to wait to connect to a server, then for each read from it. A host
@@ -409,10 +406,9 @@ def _query_gavo_tap(center, radius, *, limit, mag_limit):
     cached by astroquery like a VizieR one, and a failed answer is removed
     from the cache before its error propagates; see `_read_and_evict`.
 
-    The query also asks for the stars to be inside a polygon around the cone,
-    which is what lets GAVO answer a dense field in time; see
-    :data:`GAVO_TRIES`. The polygon's sides lie 1% outside the cone, so the
-    cone test alone decides which stars come back.
+    The query also bounds the cone with a polygon whose sides lie 1% outside
+    it, so GAVO answers dense fields in time and the cone alone decides which
+    stars come back.
     """
     ra = center.icrs.ra.deg
     dec = center.icrs.dec.deg
@@ -500,8 +496,7 @@ def cached_gaia_radecs(
     Notes
     -----
     Servers are tried in order with the :data:`SERVER_TIMEOUT` connect and
-    read timeouts, and every skipped server is logged at warning level. GAVO,
-    the last, is asked up to :data:`GAVO_TRIES` times. The
+    read timeouts, and every skipped server is logged at warning level. The
     read timeout applies to each wait for data, not to the whole answer, so a
     slow server can take longer than that and a query that falls through every
     server can take that many times as long. An error
@@ -538,7 +533,7 @@ def cached_gaia_radecs(
             )
             last_error = exc
     else:
-        tried = ", ".join(dict.fromkeys(server for server, _ in servers))
+        tried = ", ".join([*VIZIER_SERVERS, GAVO_TAP_SERVER])
         msg = (
             f"no Gaia server answered the query; tried {tried}; "
             f"last error: {_describe_failure(last_error)}"

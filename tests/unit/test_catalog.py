@@ -36,6 +36,7 @@ from bandaid import catalog
 from bandaid.catalog import (
     GAVO_TAP_SERVER,
     GAVO_TAP_SYNC_URL,
+    GAVO_TRIES,
     SERVER_TIMEOUT,
     cached_gaia_radecs,
     query_field_catalog,
@@ -180,8 +181,6 @@ ALL_SERVERS_TRIED = (
     "tried vizier.cds.unistra.fr, vizier.idia.ac.za, vizier.cfa.harvard.edu, "
     "dc.g-vo.org;"
 )
-# How many times GAVO is asked before its failure is final.
-GAVO_TRIES = 3
 # Arbitrary row limit used to assert it is forwarded to Vizier unchanged.
 ROW_LIMIT_PROBE = 1234
 # Floor (deg) the proper-motion shift must exceed; nine years of ~10 mas/yr is
@@ -619,7 +618,6 @@ class TestServerFallback:
             "FORMAT": "votable",
             "MAXREC": ROW_LIMIT_PROBE,
         }
-        assert "POLYGON" in query
         polygon = re.search(r"POLYGON\('ICRS', ([^)]*)\)", query).group(1)
         assert query.replace(polygon, "") == (
             f'SELECT TOP {ROW_LIMIT_PROBE} phot_g_mean_mag AS "Gmag", '  # noqa: S608
@@ -630,17 +628,6 @@ class TestServerFallback:
             "POINT('ICRS', 239.9, 25.9)) <= 0.1"
             f"{mag_cut} ORDER BY phot_g_mean_mag"
         )
-        # The polygon is regular, so each side is nearest the center at its
-        # midpoint: it holds the whole 0.1 degree circle and little else, and
-        # the circle test alone decides which stars come back.
-        ra, dec = np.array(polygon.split(", "), dtype=float).reshape(-1, 2).T
-        corners = SkyCoord(ra * u.deg, dec * u.deg)
-        following = np.roll(corners, -1)
-        midpoints = corners.directional_offset_by(
-            corners.position_angle(following), corners.separation(following) / 2
-        )
-        assert (midpoints.separation(center).deg > 0.1).all()  # noqa: PLR2004
-        assert (corners.separation(center).deg < 0.105).all()  # noqa: PLR2004
         # Gmag is float32 in GAVO's answer.
         np.testing.assert_allclose(mags, GAVO_GMAG, rtol=1e-6)
         np.testing.assert_array_equal(radecs, np.column_stack([GAVO_RA, GAVO_DEC]))
@@ -680,8 +667,36 @@ class TestServerFallback:
         fake_gavo.assert_called_once()
         _gavo_cache_removal().assert_not_called()
 
+    @pytest.mark.parametrize(
+        "center",
+        [
+            SkyCoord(239.9 * u.deg, 25.9 * u.deg),
+            SkyCoord(0.02 * u.deg, -20 * u.deg),
+            SkyCoord(40 * u.deg, 89.97 * u.deg),
+        ],
+        ids=["mid-latitude", "across-ra-0", "over-the-pole"],
+    )
+    def test_gavo_polygon_holds_the_cone(self, fake_vizier, fake_gavo, center):
+        """The polygon's great-circle sides stay outside the cone everywhere."""
+        fake_vizier.return_value.query_region_async.side_effect = TimeoutError
+
+        cached_gaia_radecs(center, 0.2)
+
+        query = fake_gavo.call_args.kwargs["data"]["QUERY"]
+        polygon = re.search(r"POLYGON\('ICRS', ([^)]*)\)", query).group(1)
+        ra, dec = np.array(polygon.split(", "), dtype=float).reshape(-1, 2).T
+        corners = SkyCoord(ra * u.deg, dec * u.deg)
+        following = np.roll(corners, -1)
+        # The polygon is regular, so each side is nearest the center at its
+        # midpoint: it holds the whole 0.1 degree cone and little else.
+        midpoints = corners.directional_offset_by(
+            corners.position_angle(following), corners.separation(following) / 2
+        )
+        assert (midpoints.separation(center).deg > 0.1).all()  # noqa: PLR2004
+        assert (corners.separation(center).deg < 0.105).all()  # noqa: PLR2004
+
     def test_gavo_tap_is_asked_again_after_a_failure(
-        self, fake_vizier, fake_gavo, center, votable_response
+        self, fake_vizier, fake_gavo, center, tmp_path, votable_response
     ):
         """GAVO can stop a dense field's first query and answer a repeat."""
         fake_vizier.return_value.query_region_async.side_effect = TimeoutError
@@ -694,6 +709,8 @@ class TestServerFallback:
 
         np.testing.assert_allclose(mags, GAVO_GMAG, rtol=1e-6)
         assert fake_gavo.call_count == 2  # noqa: PLR2004
+        # The repeat reached the server because the failed answer left the cache.
+        _gavo_cache_removal().assert_called_once_with(tmp_path)
 
     @pytest.mark.parametrize(
         ("answer", "status_code", "error_text"),
@@ -755,7 +772,6 @@ class TestServerFallback:
             cached_gaia_radecs(center, 0.2)
 
         assert _servers_tried(fake_vizier) == SERVER_ORDER
-        assert fake_gavo.call_count == GAVO_TRIES
         message = str(excinfo.value)
         assert ALL_SERVERS_TRIED in message
         assert f"last error: GaiaQueryError: {GAVO_TAP_SERVER}" in message
