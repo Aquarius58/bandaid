@@ -430,6 +430,12 @@ class TestDetectInstrument:
         )
         assert profile.name == "Seestar50Pro"
 
+    @pytest.mark.parametrize("camera", [{"WIDECAM": 1}, {}], ids=["wide", "missing"])
+    def test_s50_pro_requires_telephoto_flag(self, camera):
+        """A missing or nonzero WIDECAM flag prevents S50 Pro detection."""
+        with pytest.raises(InstrumentDetectionError, match="WIDECAM"):
+            detect_instrument({"CREATOR": "ZWO Seestar S50 Pro", **camera})
+
     def test_real_telescop_serial_does_not_block_detection(self):
         """
         A per-device TELESCOP serial is irrelevant to the match.

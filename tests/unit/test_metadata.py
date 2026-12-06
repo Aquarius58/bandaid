@@ -371,6 +371,7 @@ class TestMetadataFromHeaderObsTime:
         """The S50 Pro uses DATE-OBS and EXPTIME despite a conflicting DATE-EXP."""
         header = {
             "CREATOR": "ZWO Seestar S50 Pro",
+            "WIDECAM": 0,
             "DATE-OBS": "2024-01-01T00:00:00.123456",
             "DATE-EXP": "2024-01-01T00:00:12.912345",
             "EXPTIME": 10.0,
