@@ -199,7 +199,7 @@ class TestAvailableInstruments:
         dropping a bundled ``meta_json_files/<name>/profile.json`` is a
         deliberate, reviewed change to this list rather than a silent one.
         """
-        assert set(available_instruments()) == {"Seestar50"}
+        assert set(available_instruments()) == {"Seestar30", "Seestar50"}
 
     def test_bundled_profiles_have_pairwise_disjoint_header_match_rules(self):
         """
@@ -421,6 +421,17 @@ class TestRegisterConflicts:
 
 class TestDetectInstrument:
     """``detect_instrument`` auto-selects a profile from a frame header."""
+
+    def test_instrume_match_selects_seestar30(self):
+        """The S30 app FITS identify the profile by model."""
+        profile = detect_instrument({"INSTRUME": "Seestar S30", "BAYERPAT": "GRBG"})
+        assert profile.name == "Seestar30"
+
+    def test_seestar30_pro_does_not_match_seestar30(self):
+        """The S30 rule does not select the calibration for a Pro frame."""
+        assert not load_instrument("Seestar30").matches_header(
+            {"INSTRUME": "Seestar S30 Pro"}
+        )
 
     def test_instrume_match_selects_seestar50(self):
         """A header carrying the Seestar50 INSTRUME value resolves to it."""
