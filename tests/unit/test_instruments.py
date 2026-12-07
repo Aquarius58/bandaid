@@ -422,16 +422,22 @@ class TestRegisterConflicts:
 class TestDetectInstrument:
     """``detect_instrument`` auto-selects a profile from a frame header."""
 
-    def test_instrume_match_selects_seestar30(self):
-        """The S30 app FITS identify the profile by model."""
-        profile = detect_instrument({"INSTRUME": "Seestar S30", "BAYERPAT": "GRBG"})
+    def test_telephoto_header_selects_seestar30(self):
+        """An S30 telephoto FITS header selects the S30 profile."""
+        profile = detect_instrument({"INSTRUME": "Seestar S30", "WIDECAM": 0})
         assert profile.name == "Seestar30"
 
-    def test_seestar30_pro_does_not_match_seestar30(self):
-        """The S30 rule does not select the calibration for a Pro frame."""
-        assert not load_instrument("Seestar30").matches_header(
-            {"INSTRUME": "Seestar S30 Pro"}
-        )
+    @pytest.mark.parametrize(
+        "header",
+        [
+            {"INSTRUME": "Seestar S30", "WIDECAM": 1},
+            {"INSTRUME": "Seestar S30"},
+            {"INSTRUME": "Seestar S30 Pro", "WIDECAM": 0},
+        ],
+    )
+    def test_seestar30_requires_model_and_telephoto_flag(self, header):
+        """The S30 profile requires both the model and the telephoto flag."""
+        assert not load_instrument("Seestar30").matches_header(header)
 
     def test_instrume_match_selects_seestar50(self):
         """A header carrying the Seestar50 INSTRUME value resolves to it."""

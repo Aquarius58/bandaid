@@ -7,14 +7,20 @@
     "header_equinox": "date",
     "obs_time_marks": "start",
     "obs_time_zone": "utc",
-    "header_match": [{"keyword": "INSTRUME", "pattern": "Seestar S30"}],
+    "header_match": [
+        {
+            "keyword": "INSTRUME",
+            "pattern": "Seestar S30",
+            "requires": [{"keyword": "WIDECAM", "pattern": "0"}]
+        }
+    ],
     "header_map": {
         "_scope": "For unstacked 1080 x 1920 app FITS at camera gain 200, 10 s, and with the IR-cut filter. Supply observer and site_elev. Supply tel_firmware when PROGRAM is empty.",
-        "_timing": "DATE-OBS marks exposure start. Use EXPTIME for elapsed time.",
+        "_timing": "DATE-OBS marks the UTC exposure start. Derive the midpoint and end by adding half or all of EXPTIME. In 2902 nominally 10 s frames, DATE-EXP was 10.48 to 11.31 s after DATE-OBS. The offset from the local filenames supports UTC.",
         "_geometry": "Twelve app frames solved at 3.989 to 3.994 arcsec/pixel. In all twelve, FK5 of date puts the header pointing closer to the solved center than ICRS. The radius is half the frame diagonal.",
         "_calibration": "Two gain-200 Alpaca flat sequences put at least 40808 ADU within the linear range of every Bayer plane across nine sampled regions. The 40000 ADU cutoff includes the pedestal.",
         "_adc_depth": "More than 99.7 percent of measured Alpaca flat pixels fall on a 16-ADU grid, with a clipping value of 65520. This is consistent with 12-bit readout.",
-        "_egain": "Mean of two gain-200 Alpaca photon-transfer fits using linear base levels with means between 3500 and 48000 ADU. The TG fit combines both green planes at each exposure. Use the measured Alpaca values for app FITS.",
+        "_egain": "Mean of two gain-200 Alpaca photon-transfer fits using linear base levels with means between 3500 and 48000 ADU. The TG fit combines both green planes at each exposure. The observer confirmed the same calibration applies to app FITS.",
         "obs_time": "@DATE-OBS",
         "exposure": "@EXPTIME",
         "block_filter": "@FILTER",
